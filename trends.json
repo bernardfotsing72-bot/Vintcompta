@@ -1,0 +1,38 @@
+{
+  "updatedAt": "2026-12-10",
+  "sourceNote": "Tendances hebdomadaires seconde main (Vinted & plateformes)",
+  "items": [
+    {
+      "id": "trend-1",
+      "rank": 1,
+      "title": "Vestes, blousons & polaires vintage",
+      "category": "Vêtements",
+      "platforms": "Vinted, Vestiaire Collective",
+      "signal": "Forte rotation hebdomadaire"
+    },
+    {
+      "id": "trend-2",
+      "rank": 2,
+      "title": "Pulls en maille / laine & sweats zippés",
+      "category": "Vêtements",
+      "platforms": "Vinted, Leboncoin",
+      "signal": "Demande régulière"
+    },
+    {
+      "id": "trend-3",
+      "rank": 3,
+      "title": "Sacs bandoulière & maroquinerie compacte",
+      "category": "Accessoires",
+      "platforms": "Vinted, Vestiaire Collective",
+      "signal": "Bon panier moyen"
+    },
+    {
+      "id": "trend-4",
+      "rank": 4,
+      "title": "Baskets rétro & chaussures cuir entretenues",
+      "category": "Chaussures",
+      "platforms": "Vinted, Depop",
+      "signal": "Recherche soutenue sur pointures courantes"
+    }
+  ]
+}
