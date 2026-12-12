@@ -257,6 +257,32 @@ async function writePersistentStorage(key, value) {
   }
 }
 
+async function clearPersistentStorage() {
+  const keys = Object.values(STORAGE_KEYS);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const k of keys) {
+        window.localStorage.removeItem(k);
+      }
+    }
+  } catch (err) {
+    console.warn('Web storage clear warning:', err);
+  }
+  if (nativeAsyncStorage) {
+    try {
+      if (typeof nativeAsyncStorage.multiRemove === 'function') {
+        await nativeAsyncStorage.multiRemove(keys);
+      } else if (typeof nativeAsyncStorage.removeItem === 'function') {
+        for (const k of keys) {
+          await nativeAsyncStorage.removeItem(k);
+        }
+      }
+    } catch (err) {
+      console.warn('AsyncStorage clear warning:', err);
+    }
+  }
+}
+
 function getFeesTotal(art) {
   const platform =
     typeof art?.platformFee === 'number' && !Number.isNaN(art.platformFee)
@@ -1516,6 +1542,21 @@ export default function App() {
     setExportStatus('Articles de démonstration restaurés.');
   };
 
+  const resetAllDataToEmpty = async () => {
+    await clearPersistentStorage();
+    setArticles([]);
+    setTransactions([]);
+    setActivityLog([]);
+    setSelectedIds([]);
+    setSellingArticleId(null);
+    setEditingArticleId(null);
+    setConfirmDeleteId(null);
+    setJsonTransferText('');
+    setJsonError('');
+    setActiveTab('stock');
+    setExportStatus('Toutes les données ont été réinitialisées (stock vide).');
+  };
+
   const clearSoldArticles = () => {
     setArticles((prev) =>
       prev.filter((a) => getEffectiveStatus(a, settings) !== 'sold')
@@ -1541,7 +1582,6 @@ export default function App() {
       settings,
     };
     const serialized = JSON.stringify(payload, null, 2);
-    setJsonTransferText(serialized);
     setJsonError('');
 
     const filename = `vintcompta-backup-${todayStr()}.json`;
@@ -1587,6 +1627,7 @@ export default function App() {
       if (parsed.settings && typeof parsed.settings === 'object') {
         setSettings((prev) => ({ ...prev, ...parsed.settings }));
       }
+      setJsonTransferText('');
       setJsonError('');
       recordLog(
         `Restauration JSON (${parsed.articles.length} articles, ${parsed.transactions.length} opérations)`
@@ -4092,7 +4133,7 @@ export default function App() {
                 ]}
               >
                 <Text style={[styles.panelTitle, { color: palette.text }]}>
-                  Sauvegarde JSON (sans affichage du code brut)
+                  Sauvegarde JSON
                 </Text>
                 <View style={styles.twoColRow}>
                   <TouchableOpacity
@@ -4158,11 +4199,25 @@ export default function App() {
                   >
                     <Text style={styles.actionPillRedText}>Vider opérations</Text>
                   </TouchableOpacity>
+                </View>
+
+                <View style={[styles.twoColRow, { marginTop: 4 }]}>
+                  <TouchableOpacity
+                    onPress={resetAllDataToEmpty}
+                    style={[
+                      styles.actionPillRed,
+                      { flex: 1, alignItems: 'center' },
+                    ]}
+                  >
+                    <Text style={styles.actionPillRedText}>
+                      Réinitialiser à vide (0)
+                    </Text>
+                  </TouchableOpacity>
                   <TouchableOpacity
                     onPress={resetSampleArticles}
                     style={[
                       styles.miniCancelBtn,
-                      { flex: 1, backgroundColor: palette.chipIdle },
+                      { flex: 1, backgroundColor: palette.chipIdle, marginBottom: 0 },
                     ]}
                   >
                     <Text
