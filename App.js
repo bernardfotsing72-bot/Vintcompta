@@ -43,6 +43,18 @@ const OP_CATEGORIES = [
   'Autre',
 ];
 
+const VINTED_THEME = {
+  bg: '#f5f6f7',
+  surface: '#ffffff',
+  subSurface: '#f8fafc',
+  border: '#e5e7eb',
+  textPrimary: '#111827',
+  textSecondary: '#6b7280',
+  accent: '#098464',
+  accentSoft: '#ecfdf5',
+  accentText: '#ffffff',
+};
+
 const SAMPLE_ARTICLES = [
   {
     id: 'art-1',
@@ -455,6 +467,9 @@ export default function App() {
   const { width } = useWindowDimensions();
   const isWideScreen = width >= 920;
 
+  // Navigation multi-pages : 'stock' | 'add' | 'compta' | 'io'
+  const [activeTab, setActiveTab] = useState('stock');
+
   const [hasLoadedStorage, setHasLoadedStorage] = useState(
     () => typeof window !== 'undefined' && Boolean(window.localStorage)
   );
@@ -475,8 +490,9 @@ export default function App() {
     };
   });
 
+  // Démarrage vierge sans données par défaut
   const [articles, setArticles] = useState(() =>
-    readWebStorage(STORAGE_KEYS.articles, SAMPLE_ARTICLES, Array.isArray)
+    readWebStorage(STORAGE_KEYS.articles, [], Array.isArray)
   );
   const [transactions, setTransactions] = useState(() =>
     readWebStorage(STORAGE_KEYS.transactions, [], Array.isArray)
@@ -587,7 +603,6 @@ export default function App() {
   const [bulkLocationInput, setBulkLocationInput] = useState('');
   const [bulkCategoryInput, setBulkCategoryInput] = useState('Vêtements');
 
-  const [showArticleForm, setShowArticleForm] = useState(false);
   const [artSku, setArtSku] = useState('');
   const [artTitle, setArtTitle] = useState('');
   const [artCategory, setArtCategory] = useState('Vêtements');
@@ -637,9 +652,7 @@ export default function App() {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [undoState, setUndoState] = useState(null);
 
-  const [showSettings, setShowSettings] = useState(false);
-  const [showJsonPanel, setShowJsonPanel] = useState(false);
-  const [showHistoryPanel, setShowHistoryPanel] = useState(false);
+  const [showSettings, setShowSettings] = useState(true);
   const [showMonthlyReport, setShowMonthlyReport] = useState(false);
   const [jsonTransferText, setJsonTransferText] = useState('');
   const [jsonError, setJsonError] = useState('');
@@ -1064,7 +1077,7 @@ export default function App() {
     setArtEstimatedPrice('');
     setArtNotes('');
     setArticleFormError('');
-    setShowArticleForm(false);
+    setActiveTab('stock');
     recordLog(`Ajout article : ${created.title} (${created.sku})`);
     setExportStatus(`Article « ${created.title} » ajouté.`);
   };
@@ -1498,6 +1511,7 @@ export default function App() {
     setSellingArticleId(null);
     setEditingArticleId(null);
     setConfirmDeleteId(null);
+    setActiveTab('stock');
     recordLog('Restauration des articles de démonstration');
     setExportStatus('Articles de démonstration restaurés.');
   };
@@ -1516,7 +1530,8 @@ export default function App() {
     setExportStatus('Toutes les opérations ont été effacées.');
   };
 
-  const handleExportJsonSnapshot = () => {
+  // Export JSON sans afficher le bloc de code brut à l'écran
+  const handleExportJsonSnapshot = async () => {
     const payload = {
       app: 'Vintcompta',
       version: 'v3-pro',
@@ -1529,6 +1544,7 @@ export default function App() {
     setJsonTransferText(serialized);
     setJsonError('');
 
+    const filename = `vintcompta-backup-${todayStr()}.json`;
     if (typeof document !== 'undefined') {
       const blob = new Blob([serialized], {
         type: 'application/json;charset=utf-8;',
@@ -1536,13 +1552,20 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', `vintcompta-backup-${todayStr()}.json`);
+      link.setAttribute('download', filename);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+    } else if (typeof Share?.share === 'function') {
+      try {
+        await Share.share({
+          title: filename,
+          message: serialized,
+        });
+      } catch (_e) {}
     }
-    recordLog('Sauvegarde JSON générée');
+    recordLog('Sauvegarde JSON exportée');
     setExportStatus('Sauvegarde JSON exportée.');
   };
 
@@ -1642,14 +1665,652 @@ export default function App() {
 
   const isDark = Boolean(settings.darkMode);
   const palette = {
-    bg: isDark ? '#0b1120' : '#f8fafc',
-    card: isDark ? '#111827' : '#ffffff',
-    subCard: isDark ? '#1e293b' : '#f8fafc',
-    text: isDark ? '#f8fafc' : '#0f172a',
-    muted: isDark ? '#94a3b8' : '#64748b',
-    border: isDark ? '#334155' : '#e2e8f0',
-    chipIdle: isDark ? '#1e293b' : '#e2e8f0',
-    chipIdleText: isDark ? '#e2e8f0' : '#0f172a',
+    bg: isDark ? '#0b1120' : VINTED_THEME.bg,
+    card: isDark ? '#111827' : VINTED_THEME.surface,
+    subCard: isDark ? '#1e293b' : VINTED_THEME.subSurface,
+    text: isDark ? '#f8fafc' : VINTED_THEME.textPrimary,
+    muted: isDark ? '#94a3b8' : VINTED_THEME.textSecondary,
+    border: isDark ? '#334155' : VINTED_THEME.border,
+    chipIdle: isDark ? '#1e293b' : '#eef0f2',
+    chipIdleText: isDark ? '#e2e8f0' : VINTED_THEME.textPrimary,
+  };
+
+  const renderArticleCard = (art) => {
+    const status = getEffectiveStatus(art, settings);
+    const netMargin = getArticleNetMarginAmount(art, settings);
+    const roi = getArticleRoiPercent(art, settings);
+    const days = getDaysInStock(art.purchaseDate, art.soldDate);
+    const isNearDormant =
+      status === 'in_stock' &&
+      typeof days === 'number' &&
+      days >= settings.dormantDaysThreshold * 0.75;
+    const displayPrice =
+      art.soldPrice ?? art.estimatedResalePrice ?? art.purchasePrice;
+    const isSellingThis = sellingArticleId === art.id;
+    const isEditingThis = editingArticleId === art.id;
+    const isConfirmingDel = confirmDeleteId === art.id;
+    const isChecked = selectedIds.includes(art.id);
+
+    return (
+      <View
+        key={art.id}
+        style={[
+          styles.articleCard,
+          {
+            backgroundColor: palette.card,
+            borderColor: isChecked ? VINTED_THEME.accent : palette.border,
+            padding: settings.compactView ? 10 : 14,
+          },
+        ]}
+      >
+        <View style={styles.itemRowInner}>
+          <TouchableOpacity
+            onPress={() => toggleSelectArticle(art.id)}
+            style={[
+              styles.checkBox,
+              { borderColor: palette.border },
+              isChecked && styles.checkBoxActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.checkBoxText,
+                { color: isChecked ? '#ffffff' : palette.muted },
+              ]}
+            >
+              {isChecked ? '✓' : ''}
+            </Text>
+          </TouchableOpacity>
+
+          <View style={{ flex: 1, paddingRight: 8 }}>
+            <Text style={[styles.itemLabel, { color: palette.text }]}>
+              {art.sku ? `[${art.sku}] ` : ''}
+              {art.title}
+            </Text>
+            <Text style={[styles.articleMeta, { color: palette.muted }]}>
+              {art.category} • {art.purchaseDate} • {status}
+              {days !== null ? ` • ${days} j` : ''}
+              {art.location ? ` • ${art.location}` : ''}
+            </Text>
+
+            {!settings.compactView ? (
+              <>
+                {art.brand || art.size || art.condition ? (
+                  <Text style={[styles.articleMeta, { color: palette.muted }]}>
+                    {[art.brand, art.size, art.condition]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </Text>
+                ) : null}
+
+                {isNearDormant ? (
+                  <Text style={styles.warnBadge}>
+                    Approche du seuil dormant ({settings.dormantDaysThreshold} j)
+                  </Text>
+                ) : null}
+
+                {art.disputeStatus === 'return_or_dispute' ? (
+                  <Text style={styles.errorText}>Retour / Litige signalé</Text>
+                ) : null}
+
+                {art.notes ? (
+                  <Text style={[styles.articleNote, { color: palette.muted }]}>
+                    {art.notes}
+                  </Text>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={[styles.itemAmount, { color: palette.text }]}>
+              {formatCurrency(displayPrice)}
+            </Text>
+            <Text
+              style={[
+                styles.marginText,
+                { color: netMargin >= 0 ? VINTED_THEME.accent : '#dc2626' },
+              ]}
+            >
+              Marge : {formatCurrency(netMargin)}
+            </Text>
+            {roi !== null ? (
+              <Text style={[styles.articleMeta, { color: palette.muted }]}>
+                ROI : {roi.toFixed(0)}%
+              </Text>
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.articleActionsRow}>
+          {status !== 'sold' ? (
+            <TouchableOpacity
+              onPress={() => openSellEditor(art)}
+              style={styles.actionPillGreen}
+            >
+              <Text style={styles.actionPillGreenText}>Marquer vendu</Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              <TouchableOpacity
+                onPress={() => reopenArticleStock(art.id)}
+                style={[
+                  styles.actionPillNeutral,
+                  { backgroundColor: palette.chipIdle },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.actionPillNeutralText,
+                    { color: palette.chipIdleText },
+                  ]}
+                >
+                  Remettre en stock
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => togglePaymentStatus(art.id)}
+                style={[
+                  styles.actionPillNeutral,
+                  { backgroundColor: palette.chipIdle },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.actionPillNeutralText,
+                    { color: palette.chipIdleText },
+                  ]}
+                >
+                  {art.paymentStatus === 'pending'
+                    ? 'Marquer encaissé'
+                    : 'Paiement attente'}
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
+
+          <TouchableOpacity
+            onPress={() => openEditArticle(art)}
+            style={[
+              styles.actionPillNeutral,
+              { backgroundColor: palette.chipIdle },
+            ]}
+          >
+            <Text
+              style={[
+                styles.actionPillNeutralText,
+                { color: palette.chipIdleText },
+              ]}
+            >
+              Modifier
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => duplicateArticle(art)}
+            style={[
+              styles.actionPillNeutral,
+              { backgroundColor: palette.chipIdle },
+            ]}
+          >
+            <Text
+              style={[
+                styles.actionPillNeutralText,
+                { color: palette.chipIdleText },
+              ]}
+            >
+              Dupliquer
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => toggleDisputeStatus(art.id)}
+            style={[
+              styles.actionPillNeutral,
+              { backgroundColor: palette.chipIdle },
+            ]}
+          >
+            <Text
+              style={[
+                styles.actionPillNeutralText,
+                { color: palette.chipIdleText },
+              ]}
+            >
+              {art.disputeStatus === 'return_or_dispute'
+                ? 'Lever litige'
+                : 'Litige/Retour'}
+            </Text>
+          </TouchableOpacity>
+
+          {!isConfirmingDel ? (
+            <TouchableOpacity
+              onPress={() => setConfirmDeleteId(art.id)}
+              style={styles.actionPillRed}
+            >
+              <Text style={styles.actionPillRedText}>Supprimer</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              onPress={() => deleteArticle(art.id)}
+              style={styles.actionPillDangerSolid}
+            >
+              <Text style={styles.actionPillDangerSolidText}>
+                Confirmer suppr.
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {isEditingThis ? (
+          <View style={[styles.sellBox, { borderTopColor: palette.border }]}>
+            <Text style={[styles.sellBoxTitle, { color: palette.text }]}>
+              Modifier l'article
+            </Text>
+            <View style={styles.twoColRow}>
+              <TextInput
+                style={[
+                  styles.smallInput,
+                  {
+                    flex: 1,
+                    backgroundColor: palette.subCard,
+                    color: palette.text,
+                    borderColor: palette.border,
+                  },
+                ]}
+                placeholder="SKU"
+                placeholderTextColor={palette.muted}
+                value={editSku}
+                onChangeText={setEditSku}
+              />
+              <TextInput
+                style={[
+                  styles.smallInput,
+                  {
+                    flex: 2,
+                    backgroundColor: palette.subCard,
+                    color: palette.text,
+                    borderColor: palette.border,
+                  },
+                ]}
+                placeholder="Titre"
+                placeholderTextColor={palette.muted}
+                value={editTitle}
+                onChangeText={setEditTitle}
+              />
+            </View>
+
+            <View style={styles.categoryRow}>
+              {CATEGORIES.map((cat) => (
+                <TouchableOpacity
+                  key={cat}
+                  onPress={() => setEditCategory(cat)}
+                  style={[
+                    styles.miniChip,
+                    editCategory === cat
+                      ? styles.miniChipActive
+                      : { backgroundColor: palette.chipIdle },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.miniChipText,
+                      editCategory === cat
+                        ? styles.miniChipTextActive
+                        : { color: palette.chipIdleText },
+                    ]}
+                  >
+                    {cat}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.twoColRow}>
+              <TextInput
+                style={[
+                  styles.smallInput,
+                  {
+                    flex: 1,
+                    backgroundColor: palette.subCard,
+                    color: palette.text,
+                    borderColor: palette.border,
+                  },
+                ]}
+                placeholder="Marque"
+                placeholderTextColor={palette.muted}
+                value={editBrand}
+                onChangeText={setEditBrand}
+              />
+              <TextInput
+                style={[
+                  styles.smallInput,
+                  {
+                    flex: 1,
+                    backgroundColor: palette.subCard,
+                    color: palette.text,
+                    borderColor: palette.border,
+                  },
+                ]}
+                placeholder="Taille"
+                placeholderTextColor={palette.muted}
+                value={editSize}
+                onChangeText={setEditSize}
+              />
+              <TextInput
+                style={[
+                  styles.smallInput,
+                  {
+                    flex: 1,
+                    backgroundColor: palette.subCard,
+                    color: palette.text,
+                    borderColor: palette.border,
+                  },
+                ]}
+                placeholder="Emplacement"
+                placeholderTextColor={palette.muted}
+                value={editLocation}
+                onChangeText={setEditLocation}
+              />
+            </View>
+
+            <View style={styles.twoColRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Achat (€)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  keyboardType="decimal-pad"
+                  value={editPurchasePrice}
+                  onChangeText={setEditPurchasePrice}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Revente est. (€)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  keyboardType="decimal-pad"
+                  value={editEstimatedPrice}
+                  onChangeText={setEditEstimatedPrice}
+                />
+              </View>
+            </View>
+
+            <View style={styles.twoColRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Prix vente (€)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  keyboardType="decimal-pad"
+                  value={editSoldPrice}
+                  onChangeText={setEditSoldPrice}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Date vente
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  placeholder="AAAA-MM-JJ"
+                  placeholderTextColor={palette.muted}
+                  value={editSoldDate}
+                  onChangeText={setEditSoldDate}
+                />
+              </View>
+            </View>
+
+            <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+              Date d'achat
+            </Text>
+            <TextInput
+              style={[
+                styles.smallInput,
+                {
+                  backgroundColor: palette.subCard,
+                  color: palette.text,
+                  borderColor: palette.border,
+                },
+              ]}
+              value={editPurchaseDate}
+              onChangeText={setEditPurchaseDate}
+            />
+
+            <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+              Notes
+            </Text>
+            <TextInput
+              style={[
+                styles.smallInput,
+                {
+                  backgroundColor: palette.subCard,
+                  color: palette.text,
+                  borderColor: palette.border,
+                },
+              ]}
+              value={editNotes}
+              onChangeText={setEditNotes}
+            />
+
+            {editError ? <Text style={styles.errorText}>{editError}</Text> : null}
+
+            <View style={styles.twoColRow}>
+              <TouchableOpacity
+                onPress={() => confirmEditArticle(art.id)}
+                style={[styles.miniSaveBtn, { flex: 1 }]}
+              >
+                <Text style={styles.miniSaveBtnText}>Enregistrer</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setEditingArticleId(null)}
+                style={[
+                  styles.miniCancelBtn,
+                  { flex: 1, backgroundColor: palette.chipIdle },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.miniCancelBtnText,
+                    { color: palette.chipIdleText },
+                  ]}
+                >
+                  Annuler
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+
+        {isSellingThis ? (
+          <View style={[styles.sellBox, { borderTopColor: palette.border }]}>
+            <Text style={[styles.sellBoxTitle, { color: palette.text }]}>
+              Valider la vente
+            </Text>
+            <View style={styles.twoColRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Prix vente (€)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  keyboardType="decimal-pad"
+                  value={soldPriceInput}
+                  onChangeText={setSoldPriceInput}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Frais vente (€)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  keyboardType="decimal-pad"
+                  value={platformFeeInput}
+                  onChangeText={setPlatformFeeInput}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Frais port (€)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  keyboardType="decimal-pad"
+                  value={shippingFeeInput}
+                  onChangeText={setShippingFeeInput}
+                />
+              </View>
+            </View>
+
+            <View style={styles.twoColRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Date vente
+                </Text>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  value={soldDateInput}
+                  onChangeText={setSoldDateInput}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Paiement
+                </Text>
+                <View style={styles.twoColRow}>
+                  <TouchableOpacity
+                    onPress={() => setSalePaymentStatus('paid')}
+                    style={[
+                      styles.miniChip,
+                      salePaymentStatus === 'paid'
+                        ? styles.miniChipActive
+                        : { backgroundColor: palette.chipIdle },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.miniChipText,
+                        salePaymentStatus === 'paid'
+                          ? styles.miniChipTextActive
+                          : { color: palette.chipIdleText },
+                      ]}
+                    >
+                      Encaissé
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setSalePaymentStatus('pending')}
+                    style={[
+                      styles.miniChip,
+                      salePaymentStatus === 'pending'
+                        ? styles.miniChipActive
+                        : { backgroundColor: palette.chipIdle },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.miniChipText,
+                        salePaymentStatus === 'pending'
+                          ? styles.miniChipTextActive
+                          : { color: palette.chipIdleText },
+                      ]}
+                    >
+                      Attente
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+
+            {saleError ? <Text style={styles.errorText}>{saleError}</Text> : null}
+            <View style={styles.twoColRow}>
+              <TouchableOpacity
+                onPress={() => confirmArticleSale(art.id)}
+                style={[styles.miniSaveBtn, { flex: 1 }]}
+              >
+                <Text style={styles.miniSaveBtnText}>Confirmer</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setSellingArticleId(null)}
+                style={[
+                  styles.miniCancelBtn,
+                  { flex: 1, backgroundColor: palette.chipIdle },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.miniCancelBtnText,
+                    { color: palette.chipIdleText },
+                  ]}
+                >
+                  Annuler
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
   };
 
   return (
@@ -1658,77 +2319,51 @@ export default function App() {
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
+        {/* En-tête supérieur dégagé de la barre d'état */}
+        <View
+          style={[
+            styles.topHeader,
+            { backgroundColor: palette.card, borderBottomColor: palette.border },
+          ]}
+        >
+          <View>
+            <Text style={[styles.title, { color: palette.text }]}>
+              Vintcompta
+            </Text>
+            <Text style={[styles.storageHint, { color: palette.muted }]}>
+              {articles.length} article(s) • {transactions.length} opération(s)
+            </Text>
+          </View>
+
+          <View style={styles.headerActions}>
+            <View
+              style={[styles.versionBadge, { backgroundColor: palette.chipIdle }]}
+            >
+              <Text style={[styles.versionText, { color: palette.muted }]}>
+                v3-pro
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() =>
+                setSettings((prev) => ({ ...prev, darkMode: !prev.darkMode }))
+              }
+              style={[styles.ghostButton, { backgroundColor: palette.chipIdle }]}
+            >
+              <Text
+                style={[styles.ghostButtonText, { color: palette.chipIdleText }]}
+              >
+                {isDark ? 'Clair' : 'Sombre'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         <ScrollView
+          style={{ flex: 1 }}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.topHeader}>
-            <View>
-              <Text style={[styles.title, { color: palette.text }]}>
-                Vintcompta
-              </Text>
-              <Text style={[styles.storageHint, { color: palette.muted }]}>
-                {articles.length} article(s) • {transactions.length} opération(s)
-              </Text>
-            </View>
-
-            <View style={styles.headerActions}>
-              <TouchableOpacity
-                onPress={() =>
-                  setSettings((prev) => ({ ...prev, darkMode: !prev.darkMode }))
-                }
-                style={[styles.ghostButton, { backgroundColor: palette.chipIdle }]}
-              >
-                <Text
-                  style={[styles.ghostButtonText, { color: palette.chipIdleText }]}
-                >
-                  {isDark ? 'Mode clair' : 'Mode sombre'}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => {
-                  setShowJsonPanel((v) => !v);
-                  setJsonError('');
-                }}
-                style={[styles.ghostButton, { backgroundColor: palette.chipIdle }]}
-              >
-                <Text
-                  style={[styles.ghostButtonText, { color: palette.chipIdleText }]}
-                >
-                  JSON
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => {
-                  setShowSettings((v) => !v);
-                  setSettingsFeedback('');
-                  setSettingsError('');
-                }}
-                style={[styles.ghostButton, { backgroundColor: palette.chipIdle }]}
-              >
-                <Text
-                  style={[styles.ghostButtonText, { color: palette.chipIdleText }]}
-                >
-                  {showSettings ? 'Fermer réglages' : 'Réglages'}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={resetSampleArticles}
-                style={[styles.ghostButton, { backgroundColor: palette.chipIdle }]}
-              >
-                <Text
-                  style={[styles.ghostButtonText, { color: palette.chipIdleText }]}
-                >
-                  Démo
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
           {undoState ? (
             <View style={styles.undoBanner}>
               <Text style={styles.undoText}>
@@ -1740,585 +2375,706 @@ export default function App() {
             </View>
           ) : null}
 
-          {showJsonPanel ? (
+          {exportStatus ? (
             <View
               style={[
-                styles.panelCard,
+                styles.statusBanner,
                 { backgroundColor: palette.card, borderColor: palette.border },
               ]}
             >
-              <Text style={[styles.panelTitle, { color: palette.text }]}>
-                Sauvegarde & Restauration JSON
+              <Text style={[styles.statusFeedback, { color: palette.text }]}>
+                {exportStatus}
               </Text>
-              <View style={styles.twoColRow}>
-                <TouchableOpacity
-                  onPress={handleExportJsonSnapshot}
-                  style={[styles.secondaryButton, { flex: 1, marginBottom: 10 }]}
-                >
-                  <Text style={styles.secondaryButtonText}>Exporter JSON</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={handleImportJsonSnapshot}
-                  style={[styles.addButton, { flex: 1, marginBottom: 10 }]}
-                >
-                  <Text style={styles.addButtonText}>Importer JSON</Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.subCard,
-                    color: palette.text,
-                    borderColor: palette.border,
-                    minHeight: 90,
-                  },
-                ]}
-                multiline
-                placeholder="Collez ou consultez ici la sauvegarde JSON..."
-                placeholderTextColor={palette.muted}
-                value={jsonTransferText}
-                onChangeText={setJsonTransferText}
-              />
-              {jsonError ? (
-                <Text style={styles.errorText}>{jsonError}</Text>
-              ) : null}
-              <View style={styles.twoColRow}>
-                <TouchableOpacity
-                  onPress={clearSoldArticles}
-                  style={[styles.miniCancelBtn, { flex: 1 }]}
-                >
-                  <Text style={styles.miniCancelBtnText}>Vider vendus</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={clearAllTransactions}
-                  style={[styles.actionPillRed, { flex: 1, alignItems: 'center' }]}
-                >
-                  <Text style={styles.actionPillRedText}>Vider opérations</Text>
-                </TouchableOpacity>
-              </View>
             </View>
           ) : null}
 
-          {showSettings ? (
-            <View
-              style={[
-                styles.panelCard,
-                { backgroundColor: palette.card, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.panelTitle, { color: palette.text }]}>
-                Paramètres Vita Pro
-              </Text>
-
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                Seuil stock dormant (jours)
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.subCard,
-                    color: palette.text,
-                    borderColor: palette.border,
-                  },
-                ]}
-                keyboardType="number-pad"
-                value={dormantDaysInput}
-                onChangeText={setDormantDaysInput}
-              />
-
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                Objectif mensuel de base (€)
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.subCard,
-                    color: palette.text,
-                    borderColor: palette.border,
-                  },
-                ]}
-                keyboardType="decimal-pad"
-                value={monthlyGoalInput}
-                onChangeText={setMonthlyGoalInput}
-              />
-
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                Objectif spécifique période active ({period}) (€)
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.subCard,
-                    color: palette.text,
-                    borderColor: palette.border,
-                  },
-                ]}
-                keyboardType="decimal-pad"
-                value={periodGoalInput}
-                onChangeText={setPeriodGoalInput}
-              />
-
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Commission (%)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    keyboardType="decimal-pad"
-                    value={defaultPlatformFeeInput}
-                    onChangeText={setDefaultPlatformFeeInput}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Port / emballage (€)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    keyboardType="decimal-pad"
-                    value={defaultShippingInput}
-                    onChangeText={setDefaultShippingInput}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Frais fixe (€)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    keyboardType="decimal-pad"
-                    value={defaultFixedFeeInput}
-                    onChangeText={setDefaultFixedFeeInput}
-                  />
-                </View>
-              </View>
-
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                Séparateur CSV & affichage
-              </Text>
-              <View style={styles.categoryRow}>
-                <TouchableOpacity
-                  onPress={() =>
-                    setSettings((prev) => ({ ...prev, csvDelimiter: ';' }))
-                  }
-                  style={[
-                    styles.miniChip,
-                    settings.csvDelimiter === ';'
-                      ? styles.miniChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      settings.csvDelimiter === ';'
-                        ? styles.miniChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    Point-virgule (;)
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() =>
-                    setSettings((prev) => ({ ...prev, csvDelimiter: ',' }))
-                  }
-                  style={[
-                    styles.miniChip,
-                    settings.csvDelimiter === ','
-                      ? styles.miniChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      settings.csvDelimiter === ','
-                        ? styles.miniChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    Virgule (,)
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      compactView: !prev.compactView,
-                    }))
-                  }
-                  style={[
-                    styles.miniChip,
-                    settings.compactView
-                      ? styles.miniChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      settings.compactView
-                        ? styles.miniChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {settings.compactView ? 'Vue compacte' : 'Vue détaillée'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      showCharts: !prev.showCharts,
-                    }))
-                  }
-                  style={[
-                    styles.miniChip,
-                    settings.showCharts
-                      ? styles.miniChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      settings.showCharts
-                        ? styles.miniChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {settings.showCharts ? 'Graphiques ON' : 'Graphiques OFF'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {settingsError ? (
-                <Text style={styles.errorText}>{settingsError}</Text>
-              ) : null}
-              {settingsFeedback ? (
-                <Text style={styles.okText}>{settingsFeedback}</Text>
-              ) : null}
-
-              <TouchableOpacity
-                onPress={saveSettings}
-                style={styles.secondaryButton}
-              >
-                <Text style={styles.secondaryButtonText}>
-                  Enregistrer les réglages
+          {/* PAGE 1 : STOCK */}
+          {activeTab === 'stock' ? (
+            articles.length === 0 ? (
+              <View style={styles.emptyStateScreen}>
+                <Text style={[styles.emptyStateTitle, { color: palette.text }]}>
+                  Aucun article en stock
                 </Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
-
-          <View style={styles.periodRow}>
-            {[
-              { key: 'month', label: 'Mois' },
-              { key: 'quarter', label: 'Trimestre' },
-              { key: 'year', label: 'Année' },
-              { key: 'all', label: 'Tout' },
-            ].map((item) => {
-              const active = !useCustomRange && period === item.key;
-              return (
-                <TouchableOpacity
-                  key={item.key}
-                  onPress={() => {
-                    setUseCustomRange(false);
-                    setPeriod(item.key);
-                  }}
-                  style={[
-                    styles.periodChip,
-                    active
-                      ? styles.periodChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
+                <Text
+                  style={[styles.emptyStateSubtitle, { color: palette.muted }]}
                 >
-                  <Text
-                    style={[
-                      styles.periodChipText,
-                      active
-                        ? styles.periodChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {item.label}
+                  Ajoutez votre premier vêtement ou article pour commencer
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setArticleFormError('');
+                    setActiveTab('add');
+                  }}
+                  style={styles.emptyPrimaryButton}
+                >
+                  <Text style={styles.emptyPrimaryButtonText}>
+                    + Ajouter un article
                   </Text>
                 </TouchableOpacity>
-              );
-            })}
-            <TouchableOpacity
-              onPress={() => setUseCustomRange((v) => !v)}
-              style={[
-                styles.periodChip,
-                useCustomRange
-                  ? styles.periodChipActive
-                  : { backgroundColor: palette.chipIdle },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.periodChipText,
-                  useCustomRange
-                    ? styles.periodChipTextActive
-                    : { color: palette.chipIdleText },
-                ]}
-              >
-                Dates perso
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {useCustomRange ? (
-            <View
-              style={[
-                styles.panelCard,
-                { backgroundColor: palette.card, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.panelTitle, { color: palette.text }]}>
-                Plage de dates personnalisée (AAAA-MM-JJ)
-              </Text>
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Du
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    value={dateFrom}
-                    onChangeText={setDateFrom}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Au
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    value={dateTo}
-                    onChangeText={setDateTo}
-                  />
-                </View>
               </View>
-              {dateRangeError ? (
-                <Text style={styles.errorText}>{dateRangeError}</Text>
-              ) : null}
-              <TouchableOpacity
-                onPress={handleApplyDateRange}
-                style={styles.secondaryButton}
-              >
-                <Text style={styles.secondaryButtonText}>Appliquer la plage</Text>
-              </TouchableOpacity>
-            </View>
+            ) : (
+              <View>
+                <View style={styles.sectionHeaderRow}>
+                  <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                    Articles ({filteredAndSortedArticles.length}/{articles.length})
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setArticleFormError('');
+                      setActiveTab('add');
+                    }}
+                    style={styles.addArticleBtn}
+                  >
+                    <Text style={styles.addArticleBtnText}>+ Ajouter</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: palette.card,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  placeholder="Rechercher titre, SKU, marque, emplacement, catégorie ou note..."
+                  placeholderTextColor={palette.muted}
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                />
+
+                <View style={styles.sortRow}>
+                  {[
+                    { key: 'all', label: 'Tous' },
+                    { key: 'in_stock', label: 'En stock' },
+                    { key: 'dormant', label: 'Dormant' },
+                    { key: 'sold', label: 'Vendus' },
+                    { key: 'dispute', label: 'Litiges' },
+                  ].map((st) => {
+                    const active = statusFilter === st.key;
+                    return (
+                      <TouchableOpacity
+                        key={st.key}
+                        onPress={() => setStatusFilter(st.key)}
+                        style={[
+                          styles.miniChip,
+                          active
+                            ? styles.periodChipActive
+                            : { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            active
+                              ? styles.periodChipTextActive
+                              : { color: palette.chipIdleText },
+                          ]}
+                        >
+                          {st.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.sortRow}>
+                  {['all', ...CATEGORIES].map((cat) => {
+                    const active = categoryFilter === cat;
+                    return (
+                      <TouchableOpacity
+                        key={cat}
+                        onPress={() => setCategoryFilter(cat)}
+                        style={[
+                          styles.miniChip,
+                          active
+                            ? styles.periodChipActive
+                            : { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            active
+                              ? styles.periodChipTextActive
+                              : { color: palette.chipIdleText },
+                          ]}
+                        >
+                          {cat === 'all' ? 'Toutes cat.' : cat}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.sortRow}>
+                  {[
+                    { key: 'date_desc', label: 'Date récente' },
+                    { key: 'price_desc', label: 'Prix ↓' },
+                    { key: 'margin_pct_desc', label: 'Marge % ↓' },
+                  ].map((opt) => {
+                    const active = sortBy === opt.key;
+                    return (
+                      <TouchableOpacity
+                        key={opt.key}
+                        onPress={() => setSortBy(opt.key)}
+                        style={[
+                          styles.sortChip,
+                          active
+                            ? styles.sortChipActive
+                            : { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.sortChipText,
+                            active
+                              ? styles.sortChipTextActive
+                              : { color: palette.chipIdleText },
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {selectedIds.length > 0 ? (
+                  <View
+                    style={[
+                      styles.panelCard,
+                      {
+                        backgroundColor: palette.card,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.panelTitle, { color: palette.text }]}>
+                      Sélection : {selectedIds.length} article(s)
+                    </Text>
+                    <View style={styles.twoColRow}>
+                      <TextInput
+                        style={[
+                          styles.smallInput,
+                          {
+                            flex: 1,
+                            backgroundColor: palette.subCard,
+                            color: palette.text,
+                            borderColor: palette.border,
+                          },
+                        ]}
+                        placeholder="Nouvel emplacement"
+                        placeholderTextColor={palette.muted}
+                        value={bulkLocationInput}
+                        onChangeText={setBulkLocationInput}
+                      />
+                      <TouchableOpacity
+                        onPress={applyBulkLocation}
+                        style={styles.miniSaveBtn}
+                      >
+                        <Text style={styles.miniSaveBtnText}>Placer</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={styles.categoryRow}>
+                      {CATEGORIES.map((cat) => (
+                        <TouchableOpacity
+                          key={cat}
+                          onPress={() => setBulkCategoryInput(cat)}
+                          style={[
+                            styles.miniChip,
+                            bulkCategoryInput === cat
+                              ? styles.miniChipActive
+                              : { backgroundColor: palette.chipIdle },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.miniChipText,
+                              bulkCategoryInput === cat
+                                ? styles.miniChipTextActive
+                                : { color: palette.chipIdleText },
+                            ]}
+                          >
+                            {cat}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                      <TouchableOpacity
+                        onPress={applyBulkCategory}
+                        style={styles.miniSaveBtn}
+                      >
+                        <Text style={styles.miniSaveBtnText}>Appliquer cat.</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
+
+                {filteredAndSortedArticles.length === 0 ? (
+                  <Text style={[styles.emptyText, { color: palette.muted }]}>
+                    Aucun article ne correspond aux filtres.
+                  </Text>
+                ) : (
+                  filteredAndSortedArticles.map(renderArticleCard)
+                )}
+              </View>
+            )
           ) : null}
 
-          <View style={isWideScreen ? styles.wideGrid : undefined}>
-            <View style={isWideScreen ? styles.wideCol : undefined}>
+          {/* PAGE 2 : AJOUTER (Article + Opérations) */}
+          {activeTab === 'add' ? (
+            <View>
               <View
                 style={[
-                  styles.summaryCard,
+                  styles.panelCard,
                   { backgroundColor: palette.card, borderColor: palette.border },
                 ]}
               >
-                <View style={styles.summaryHeader}>
-                  <Text style={[styles.summaryTitle, { color: palette.text }]}>
-                    Bilan comptable
-                  </Text>
-                  <Text style={styles.summaryBadge}>
-                    {summary.soldCount} vente{summary.soldCount > 1 ? 's' : ''}
-                  </Text>
-                </View>
+                <Text style={[styles.panelTitle, { color: palette.text }]}>
+                  Ajouter un article
+                </Text>
 
-                <View style={styles.summaryRow}>
-                  <View style={styles.summaryMetric}>
-                    <Text style={[styles.summaryLabel, { color: palette.muted }]}>
-                      Bénéfice net articles
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Réf. / SKU
                     </Text>
-                    <Text
+                    <TextInput
                       style={[
-                        styles.summaryMainValue,
-                        { color: summary.netProfit >= 0 ? '#16a34a' : '#dc2626' },
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
                       ]}
-                    >
-                      {formatCurrency(summary.netProfit)}
-                    </Text>
+                      placeholder="VT-010"
+                      placeholderTextColor={palette.muted}
+                      value={artSku}
+                      onChangeText={setArtSku}
+                    />
                   </View>
-
-                  <View style={styles.summaryMetric}>
-                    <Text style={[styles.summaryLabel, { color: palette.muted }]}>
-                      CA encaissé
+                  <View style={{ flex: 2 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Titre *
                     </Text>
-                    <Text
-                      style={[styles.summaryMainValue, { color: palette.text }]}
-                    >
-                      {formatCurrency(summary.cashRevenue)}
-                    </Text>
-                  </View>
-                </View>
-
-                <View
-                  style={[styles.summaryDivider, { backgroundColor: palette.border }]}
-                />
-
-                <View style={styles.summaryRow}>
-                  <View style={styles.summaryMetric}>
-                    <Text style={[styles.summaryLabel, { color: palette.muted }]}>
-                      Stock actif
-                    </Text>
-                    <Text
-                      style={[styles.summarySubValue, { color: palette.text }]}
-                    >
-                      {formatCurrency(summary.stockValue)} ({summary.inStockCount})
-                    </Text>
-                  </View>
-
-                  <View style={styles.summaryMetric}>
-                    <Text style={[styles.summaryLabel, { color: palette.muted }]}>
-                      Stock dormant
-                    </Text>
-                    <Text
-                      style={[styles.summarySubValue, { color: palette.text }]}
-                    >
-                      {formatCurrency(summary.dormantStockValue)} (
-                      {summary.dormantCount})
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.goalSection}>
-                  <View style={styles.goalHeader}>
-                    <Text style={[styles.summaryLabel, { color: palette.muted }]}>
-                      Objectif ({formatCurrency(summary.activeGoal)})
-                    </Text>
-                    <Text style={styles.goalPercent}>
-                      {summary.goalProgressPercent}%
-                    </Text>
-                  </View>
-                  <View style={styles.progressTrack}>
-                    <View
+                    <TextInput
                       style={[
-                        styles.progressFill,
-                        { width: `${clampedGoalProgress}%` },
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
                       ]}
+                      placeholder="Ex. Jean Levi's 501"
+                      placeholderTextColor={palette.muted}
+                      value={artTitle}
+                      onChangeText={setArtTitle}
+                    />
+                  </View>
+                </View>
+
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  Catégorie
+                </Text>
+                <View style={styles.categoryRow}>
+                  {CATEGORIES.map((cat) => {
+                    const active = artCategory === cat;
+                    return (
+                      <TouchableOpacity
+                        key={cat}
+                        onPress={() => setArtCategory(cat)}
+                        style={[
+                          styles.miniChip,
+                          active
+                            ? styles.miniChipActive
+                            : { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            active
+                              ? styles.miniChipTextActive
+                              : { color: palette.chipIdleText },
+                          ]}
+                        >
+                          {cat}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                  État
+                </Text>
+                <View style={styles.categoryRow}>
+                  {CONDITIONS.map((cond) => {
+                    const active = artCondition === cond;
+                    return (
+                      <TouchableOpacity
+                        key={cond}
+                        onPress={() => setArtCondition(cond)}
+                        style={[
+                          styles.miniChip,
+                          active
+                            ? styles.miniChipActive
+                            : { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            active
+                              ? styles.miniChipTextActive
+                              : { color: palette.chipIdleText },
+                          ]}
+                        >
+                          {cond}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Marque
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="Marque"
+                      placeholderTextColor={palette.muted}
+                      value={artBrand}
+                      onChangeText={setArtBrand}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Taille
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="M / 40"
+                      placeholderTextColor={palette.muted}
+                      value={artSize}
+                      onChangeText={setArtSize}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Emplacement
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="Bac A1"
+                      placeholderTextColor={palette.muted}
+                      value={artLocation}
+                      onChangeText={setArtLocation}
                     />
                   </View>
                 </View>
 
                 <View
-                  style={[styles.summaryDivider, { backgroundColor: palette.border }]}
-                />
-
-                <View style={styles.kpiGrid}>
-                  <Text style={[styles.kpiItem, { color: palette.muted }]}>
-                    Panier moyen :{' '}
-                    <Text style={{ color: palette.text, fontWeight: '700' }}>
-                      {formatCurrency(comparisonStats.avgBasket)}
-                    </Text>
+                  style={[styles.sellBox, { borderTopColor: palette.border }]}
+                >
+                  <Text style={[styles.sellBoxTitle, { color: palette.text }]}>
+                    Répartition d'achat en lot (optionnel)
                   </Text>
-                  <Text style={[styles.kpiItem, { color: palette.muted }]}>
-                    Rotation :{' '}
-                    <Text style={{ color: palette.text, fontWeight: '700' }}>
-                      {comparisonStats.avgTurnoverDays} j
-                    </Text>
-                  </Text>
-                  <Text style={[styles.kpiItem, { color: palette.muted }]}>
-                    Marge moy. :{' '}
-                    <Text style={{ color: palette.text, fontWeight: '700' }}>
-                      {comparisonStats.avgMarginPct.toFixed(1)}%
-                    </Text>
-                  </Text>
-                  <Text style={[styles.kpiItem, { color: palette.muted }]}>
-                    Veille dormant :{' '}
-                    <Text style={{ color: '#d97706', fontWeight: '700' }}>
-                      {comparisonStats.nearDormantCount}
-                    </Text>
-                  </Text>
-                  <Text style={[styles.kpiItem, { color: palette.muted }]}>
-                    Paiements attente :{' '}
-                    <Text style={{ color: '#0284c7', fontWeight: '700' }}>
-                      {comparisonStats.pendingCount}
-                    </Text>
-                  </Text>
-                  <Text style={[styles.kpiItem, { color: palette.muted }]}>
-                    Litiges / retours :{' '}
-                    <Text style={{ color: '#dc2626', fontWeight: '700' }}>
-                      {comparisonStats.disputeCount}
-                    </Text>
-                  </Text>
+                  <View style={styles.twoColRow}>
+                    <TextInput
+                      style={[
+                        styles.smallInput,
+                        {
+                          flex: 1,
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="Coût lot (€)"
+                      placeholderTextColor={palette.muted}
+                      keyboardType="decimal-pad"
+                      value={lotTotalCostInput}
+                      onChangeText={setLotTotalCostInput}
+                    />
+                    <TextInput
+                      style={[
+                        styles.smallInput,
+                        {
+                          flex: 1,
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="Nb pièces"
+                      placeholderTextColor={palette.muted}
+                      keyboardType="number-pad"
+                      value={lotCountInput}
+                      onChangeText={setLotCountInput}
+                    />
+                    <TouchableOpacity
+                      onPress={applyLotSplit}
+                      style={styles.miniSaveBtn}
+                    >
+                      <Text style={styles.miniSaveBtnText}>Répartir</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
 
-                <View
-                  style={[styles.summaryDivider, { backgroundColor: palette.border }]}
-                />
-
-                <View style={styles.opsSummaryRow}>
-                  <Text style={[styles.opsText, { color: palette.muted }]}>
-                    Recettes :{' '}
-                    <Text style={{ color: '#16a34a', fontWeight: '700' }}>
-                      +{formatCurrency(totalIncome)}
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Achat (€) *
                     </Text>
-                  </Text>
-                  <Text style={[styles.opsText, { color: palette.muted }]}>
-                    Dépenses :{' '}
-                    <Text style={{ color: '#dc2626', fontWeight: '700' }}>
-                      -{formatCurrency(totalExpense)}
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="15,00"
+                      placeholderTextColor={palette.muted}
+                      keyboardType="decimal-pad"
+                      value={artPurchasePrice}
+                      onChangeText={setArtPurchasePrice}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Revente estimée (€)
                     </Text>
-                  </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="38,00"
+                      placeholderTextColor={palette.muted}
+                      keyboardType="decimal-pad"
+                      value={artEstimatedPrice}
+                      onChangeText={setArtEstimatedPrice}
+                    />
+                  </View>
                 </View>
 
-                <View style={styles.combinedRow}>
-                  <Text style={[styles.combinedLabel, { color: palette.text }]}>
-                    Résultat global combiné (Articles + Opérations)
-                  </Text>
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Offre visée (€)
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="35,00"
+                      placeholderTextColor={palette.muted}
+                      keyboardType="decimal-pad"
+                      value={artTargetOffer}
+                      onChangeText={setArtTargetOffer}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Prix plancher (€)
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      placeholder="30,00"
+                      placeholderTextColor={palette.muted}
+                      keyboardType="decimal-pad"
+                      value={artMinPrice}
+                      onChangeText={setArtMinPrice}
+                    />
+                  </View>
+                </View>
+
+                {liveDraftPreview ? (
                   <Text
                     style={[
-                      styles.combinedValue,
-                      { color: combinedGlobalNet >= 0 ? '#16a34a' : '#dc2626' },
+                      styles.articleMeta,
+                      { color: palette.muted, marginBottom: 8 },
                     ]}
                   >
-                    {formatCurrency(combinedGlobalNet)}
+                    Marge estimée :{' '}
+                    <Text
+                      style={{
+                        color:
+                          liveDraftPreview.net >= 0
+                            ? VINTED_THEME.accent
+                            : '#dc2626',
+                        fontWeight: '700',
+                      }}
+                    >
+                      {formatCurrency(liveDraftPreview.net)} (ROI{' '}
+                      {liveDraftPreview.roi.toFixed(1)}%)
+                    </Text>
+                    {simulatedSellingPrice !== null
+                      ? ` • Prix conseillé pour +${
+                          targetMarginInput || 0
+                        } € : ${formatCurrency(simulatedSellingPrice)}`
+                      : ''}
                   </Text>
+                ) : null}
+
+                <View style={styles.twoColRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Marge cible simulateur (€)
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.smallInput,
+                        {
+                          backgroundColor: palette.subCard,
+                          color: palette.text,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                      keyboardType="decimal-pad"
+                      value={targetMarginInput}
+                      onChangeText={setTargetMarginInput}
+                    />
+                  </View>
+                  <View style={{ flex: 2 }}>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>
+                      Date d'achat (AAAA-MM-JJ)
+                    </Text>
+                    <View style={styles.twoColRow}>
+                      <TextInput
+                        style={[
+                          styles.smallInput,
+                          {
+                            flex: 1,
+                            backgroundColor: palette.subCard,
+                            color: palette.text,
+                            borderColor: palette.border,
+                          },
+                        ]}
+                        value={artPurchaseDate}
+                        onChangeText={setArtPurchaseDate}
+                      />
+                      <TouchableOpacity
+                        onPress={() => setArtPurchaseDate(todayStr(0))}
+                        style={[
+                          styles.dateQuickBtn,
+                          { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.dateQuickBtnText,
+                            { color: palette.chipIdleText },
+                          ]}
+                        >
+                          Auj.
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setArtPurchaseDate(todayStr(-1))}
+                        style={[
+                          styles.dateQuickBtn,
+                          { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.dateQuickBtnText,
+                            { color: palette.chipIdleText },
+                          ]}
+                        >
+                          Hier
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
                 </View>
+
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  placeholder="Lien d'annonce (optionnel)"
+                  placeholderTextColor={palette.muted}
+                  value={artListingUrl}
+                  onChangeText={setArtListingUrl}
+                />
+
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  placeholder="Notes (optionnel)"
+                  placeholderTextColor={palette.muted}
+                  value={artNotes}
+                  onChangeText={setArtNotes}
+                />
+
+                {articleFormError ? (
+                  <Text style={styles.errorText}>{articleFormError}</Text>
+                ) : null}
+
+                <TouchableOpacity
+                  onPress={handleCreateArticle}
+                  style={styles.addButton}
+                >
+                  <Text style={styles.addButtonText}>Enregistrer l'article</Text>
+                </TouchableOpacity>
               </View>
 
               <View
@@ -2327,75 +3083,1099 @@ export default function App() {
                   { backgroundColor: palette.card, borderColor: palette.border },
                 ]}
               >
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={[styles.panelTitle, { color: palette.text }]}>
-                    Classement catégories
-                  </Text>
+                <Text style={[styles.panelTitle, { color: palette.text }]}>
+                  Nouvelle opération (Dépense / Recette)
+                </Text>
+
+                <View style={styles.typeRow}>
                   <TouchableOpacity
-                    onPress={() => setShowMonthlyReport((v) => !v)}
+                    style={[
+                      styles.typeButton,
+                      { backgroundColor: palette.chipIdle },
+                      type === 'expense' && styles.typeButtonActiveExpense,
+                    ]}
+                    onPress={() => {
+                      setType('expense');
+                      setFormError('');
+                    }}
                   >
-                    <Text style={styles.linkAction}>
-                      {showMonthlyReport
-                        ? 'Masquer récap mensuel'
-                        : 'Récap mensuel'}
+                    <Text style={[styles.typeText, { color: palette.text }]}>
+                      Dépense (-)
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.typeButton,
+                      { backgroundColor: palette.chipIdle },
+                      type === 'income' && styles.typeButtonActiveIncome,
+                    ]}
+                    onPress={() => {
+                      setType('income');
+                      setFormError('');
+                    }}
+                  >
+                    <Text style={[styles.typeText, { color: palette.text }]}>
+                      Recette (+)
                     </Text>
                   </TouchableOpacity>
                 </View>
 
-                {topCategories.map((catItem, index) => (
-                  <View key={catItem.category} style={styles.rankRow}>
-                    <Text style={[styles.rankText, { color: palette.text }]}>
-                      #{index + 1} {catItem.category} ({catItem.count})
-                    </Text>
-                    <Text
-                      style={[
-                        styles.rankValue,
-                        { color: catItem.profit >= 0 ? '#16a34a' : '#dc2626' },
-                      ]}
-                    >
-                      {formatCurrency(catItem.profit)}
-                    </Text>
-                  </View>
-                ))}
-
-                {showMonthlyReport ? (
-                  <View
+                <View style={styles.categoryRow}>
+                  {OP_CATEGORIES.map((cat) => {
+                    const active = opCategory === cat;
+                    return (
+                      <TouchableOpacity
+                        key={cat}
+                        onPress={() => setOpCategory(cat)}
+                        style={[
+                          styles.miniChip,
+                          active
+                            ? styles.miniChipActive
+                            : { backgroundColor: palette.chipIdle },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            active
+                              ? styles.miniChipTextActive
+                              : { color: palette.chipIdleText },
+                          ]}
+                        >
+                          {cat}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  <TouchableOpacity
+                    onPress={() => setOpRecurring((v) => !v)}
                     style={[
-                      styles.sellBox,
-                      { borderTopColor: palette.border },
+                      styles.miniChip,
+                      opRecurring
+                        ? styles.periodChipActive
+                        : { backgroundColor: palette.chipIdle },
                     ]}
                   >
-                    <Text style={[styles.sellBoxTitle, { color: palette.text }]}>
-                      Récapitulatif par mois
+                    <Text
+                      style={[
+                        styles.miniChipText,
+                        opRecurring
+                          ? styles.periodChipTextActive
+                          : { color: palette.chipIdleText },
+                      ]}
+                    >
+                      {opRecurring ? 'Récurrente ON' : 'Récurrente'}
                     </Text>
-                    {monthlyBreakdown.map((m) => (
-                      <View key={m.month} style={styles.rankRow}>
-                        <Text style={[styles.articleMeta, { color: palette.muted }]}>
-                          {m.month} • {m.soldCount} vente(s) • CA{' '}
-                          {formatCurrency(m.salesCa)}
+                  </TouchableOpacity>
+                </View>
+
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                  placeholder="Libellé (ex. Papier bulle, Abonnement)"
+                  placeholderTextColor={palette.muted}
+                  value={label}
+                  onChangeText={(text) => {
+                    setLabel(text);
+                    if (formError) setFormError('');
+                  }}
+                />
+
+                <View style={styles.twoColRow}>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        flex: 1,
+                        backgroundColor: palette.subCard,
+                        color: palette.text,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                    placeholder="Montant (ex. 25,50)"
+                    placeholderTextColor={palette.muted}
+                    keyboardType="decimal-pad"
+                    value={amount}
+                    onChangeText={(text) => {
+                      setAmount(text);
+                      if (formError) setFormError('');
+                    }}
+                  />
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        flex: 1,
+                        backgroundColor: palette.subCard,
+                        color: palette.text,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                    placeholder="AAAA-MM-JJ"
+                    placeholderTextColor={palette.muted}
+                    value={opDate}
+                    onChangeText={setOpDate}
+                  />
+                </View>
+
+                {formError ? (
+                  <Text style={styles.errorText}>{formError}</Text>
+                ) : null}
+
+                <TouchableOpacity
+                  style={styles.secondaryButton}
+                  onPress={addTransaction}
+                >
+                  <Text style={styles.secondaryButtonText}>
+                    Ajouter l'opération
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
+
+          {/* PAGE 3 : COMPTA */}
+          {activeTab === 'compta' ? (
+            <View>
+              <View style={styles.periodRow}>
+                {[
+                  { key: 'month', label: 'Mois' },
+                  { key: 'quarter', label: 'Trimestre' },
+                  { key: 'year', label: 'Année' },
+                  { key: 'all', label: 'Tout' },
+                ].map((item) => {
+                  const active = !useCustomRange && period === item.key;
+                  return (
+                    <TouchableOpacity
+                      key={item.key}
+                      onPress={() => {
+                        setUseCustomRange(false);
+                        setPeriod(item.key);
+                      }}
+                      style={[
+                        styles.periodChip,
+                        active
+                          ? styles.periodChipActive
+                          : { backgroundColor: palette.chipIdle },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.periodChipText,
+                          active
+                            ? styles.periodChipTextActive
+                            : { color: palette.chipIdleText },
+                        ]}
+                      >
+                        {item.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                <TouchableOpacity
+                  onPress={() => setUseCustomRange((v) => !v)}
+                  style={[
+                    styles.periodChip,
+                    useCustomRange
+                      ? styles.periodChipActive
+                      : { backgroundColor: palette.chipIdle },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.periodChipText,
+                      useCustomRange
+                        ? styles.periodChipTextActive
+                        : { color: palette.chipIdleText },
+                    ]}
+                  >
+                    Dates perso
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {useCustomRange ? (
+                <View
+                  style={[
+                    styles.panelCard,
+                    {
+                      backgroundColor: palette.card,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.panelTitle, { color: palette.text }]}>
+                    Plage de dates personnalisée (AAAA-MM-JJ)
+                  </Text>
+                  <View style={styles.twoColRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[styles.fieldLabel, { color: palette.muted }]}
+                      >
+                        Du
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: palette.subCard,
+                            color: palette.text,
+                            borderColor: palette.border,
+                          },
+                        ]}
+                        value={dateFrom}
+                        onChangeText={setDateFrom}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[styles.fieldLabel, { color: palette.muted }]}
+                      >
+                        Au
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: palette.subCard,
+                            color: palette.text,
+                            borderColor: palette.border,
+                          },
+                        ]}
+                        value={dateTo}
+                        onChangeText={setDateTo}
+                      />
+                    </View>
+                  </View>
+                  {dateRangeError ? (
+                    <Text style={styles.errorText}>{dateRangeError}</Text>
+                  ) : null}
+                  <TouchableOpacity
+                    onPress={handleApplyDateRange}
+                    style={styles.secondaryButton}
+                  >
+                    <Text style={styles.secondaryButtonText}>
+                      Appliquer la plage
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
+              <View style={isWideScreen ? styles.wideGrid : undefined}>
+                <View style={isWideScreen ? styles.wideCol : undefined}>
+                  <View
+                    style={[
+                      styles.summaryCard,
+                      {
+                        backgroundColor: palette.card,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.summaryHeader}>
+                      <Text
+                        style={[styles.summaryTitle, { color: palette.text }]}
+                      >
+                        Bilan comptable
+                      </Text>
+                      <Text style={styles.summaryBadge}>
+                        {summary.soldCount} vente
+                        {summary.soldCount > 1 ? 's' : ''}
+                      </Text>
+                    </View>
+
+                    <View style={styles.summaryRow}>
+                      <View style={styles.summaryMetric}>
+                        <Text
+                          style={[styles.summaryLabel, { color: palette.muted }]}
+                        >
+                          Bénéfice net articles
                         </Text>
                         <Text
                           style={[
-                            styles.rankValue,
-                            { color: m.netProfit >= 0 ? '#16a34a' : '#dc2626' },
+                            styles.summaryMainValue,
+                            {
+                              color:
+                                summary.netProfit >= 0
+                                  ? VINTED_THEME.accent
+                                  : '#dc2626',
+                            },
                           ]}
                         >
-                          {formatCurrency(m.netProfit)}
+                          {formatCurrency(summary.netProfit)}
                         </Text>
                       </View>
-                    ))}
+
+                      <View style={styles.summaryMetric}>
+                        <Text
+                          style={[styles.summaryLabel, { color: palette.muted }]}
+                        >
+                          CA encaissé
+                        </Text>
+                        <Text
+                          style={[
+                            styles.summaryMainValue,
+                            { color: palette.text },
+                          ]}
+                        >
+                          {formatCurrency(summary.cashRevenue)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.summaryDivider,
+                        { backgroundColor: palette.border },
+                      ]}
+                    />
+
+                    <View style={styles.summaryRow}>
+                      <View style={styles.summaryMetric}>
+                        <Text
+                          style={[styles.summaryLabel, { color: palette.muted }]}
+                        >
+                          Stock actif
+                        </Text>
+                        <Text
+                          style={[
+                            styles.summarySubValue,
+                            { color: palette.text },
+                          ]}
+                        >
+                          {formatCurrency(summary.stockValue)} (
+                          {summary.inStockCount})
+                        </Text>
+                      </View>
+
+                      <View style={styles.summaryMetric}>
+                        <Text
+                          style={[styles.summaryLabel, { color: palette.muted }]}
+                        >
+                          Stock dormant
+                        </Text>
+                        <Text
+                          style={[
+                            styles.summarySubValue,
+                            { color: palette.text },
+                          ]}
+                        >
+                          {formatCurrency(summary.dormantStockValue)} (
+                          {summary.dormantCount})
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.goalSection}>
+                      <View style={styles.goalHeader}>
+                        <Text
+                          style={[styles.summaryLabel, { color: palette.muted }]}
+                        >
+                          Objectif ({formatCurrency(summary.activeGoal)})
+                        </Text>
+                        <Text style={styles.goalPercent}>
+                          {summary.goalProgressPercent}%
+                        </Text>
+                      </View>
+                      <View style={styles.progressTrack}>
+                        <View
+                          style={[
+                            styles.progressFill,
+                            { width: `${clampedGoalProgress}%` },
+                          ]}
+                        />
+                      </View>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.summaryDivider,
+                        { backgroundColor: palette.border },
+                      ]}
+                    />
+
+                    <View style={styles.kpiGrid}>
+                      <Text style={[styles.kpiItem, { color: palette.muted }]}>
+                        Panier moyen :{' '}
+                        <Text style={{ color: palette.text, fontWeight: '700' }}>
+                          {formatCurrency(comparisonStats.avgBasket)}
+                        </Text>
+                      </Text>
+                      <Text style={[styles.kpiItem, { color: palette.muted }]}>
+                        Rotation :{' '}
+                        <Text style={{ color: palette.text, fontWeight: '700' }}>
+                          {comparisonStats.avgTurnoverDays} j
+                        </Text>
+                      </Text>
+                      <Text style={[styles.kpiItem, { color: palette.muted }]}>
+                        Marge moy. :{' '}
+                        <Text style={{ color: palette.text, fontWeight: '700' }}>
+                          {comparisonStats.avgMarginPct.toFixed(1)}%
+                        </Text>
+                      </Text>
+                      <Text style={[styles.kpiItem, { color: palette.muted }]}>
+                        Veille dormant :{' '}
+                        <Text style={{ color: '#d97706', fontWeight: '700' }}>
+                          {comparisonStats.nearDormantCount}
+                        </Text>
+                      </Text>
+                      <Text style={[styles.kpiItem, { color: palette.muted }]}>
+                        Paiements attente :{' '}
+                        <Text style={{ color: '#0284c7', fontWeight: '700' }}>
+                          {comparisonStats.pendingCount}
+                        </Text>
+                      </Text>
+                      <Text style={[styles.kpiItem, { color: palette.muted }]}>
+                        Litiges / retours :{' '}
+                        <Text style={{ color: '#dc2626', fontWeight: '700' }}>
+                          {comparisonStats.disputeCount}
+                        </Text>
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.summaryDivider,
+                        { backgroundColor: palette.border },
+                      ]}
+                    />
+
+                    <View style={styles.opsSummaryRow}>
+                      <Text style={[styles.opsText, { color: palette.muted }]}>
+                        Recettes :{' '}
+                        <Text
+                          style={{
+                            color: VINTED_THEME.accent,
+                            fontWeight: '700',
+                          }}
+                        >
+                          +{formatCurrency(totalIncome)}
+                        </Text>
+                      </Text>
+                      <Text style={[styles.opsText, { color: palette.muted }]}>
+                        Dépenses :{' '}
+                        <Text style={{ color: '#dc2626', fontWeight: '700' }}>
+                          -{formatCurrency(totalExpense)}
+                        </Text>
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.combinedRow,
+                        { borderTopColor: palette.border },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.combinedLabel, { color: palette.text }]}
+                      >
+                        Résultat global combiné (Articles + Opérations)
+                      </Text>
+                      <Text
+                        style={[
+                          styles.combinedValue,
+                          {
+                            color:
+                              combinedGlobalNet >= 0
+                                ? VINTED_THEME.accent
+                                : '#dc2626',
+                          },
+                        ]}
+                      >
+                        {formatCurrency(combinedGlobalNet)}
+                      </Text>
+                    </View>
                   </View>
-                ) : null}
+
+                  <View
+                    style={[
+                      styles.panelCard,
+                      {
+                        backgroundColor: palette.card,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.sectionHeaderRow}>
+                      <Text style={[styles.panelTitle, { color: palette.text }]}>
+                        Classement catégories
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setShowMonthlyReport((v) => !v)}
+                      >
+                        <Text style={styles.linkAction}>
+                          {showMonthlyReport
+                            ? 'Masquer récap mensuel'
+                            : 'Récap mensuel'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {topCategories.length === 0 ? (
+                      <Text style={[styles.articleMeta, { color: palette.muted }]}>
+                        Aucune donnée de catégorie pour le moment.
+                      </Text>
+                    ) : (
+                      topCategories.map((catItem, index) => (
+                        <View key={catItem.category} style={styles.rankRow}>
+                          <Text style={[styles.rankText, { color: palette.text }]}>
+                            #{index + 1} {catItem.category} ({catItem.count})
+                          </Text>
+                          <Text
+                            style={[
+                              styles.rankValue,
+                              {
+                                color:
+                                  catItem.profit >= 0
+                                    ? VINTED_THEME.accent
+                                    : '#dc2626',
+                              },
+                            ]}
+                          >
+                            {formatCurrency(catItem.profit)}
+                          </Text>
+                        </View>
+                      ))
+                    )}
+
+                    {showMonthlyReport ? (
+                      <View
+                        style={[styles.sellBox, { borderTopColor: palette.border }]}
+                      >
+                        <Text
+                          style={[styles.sellBoxTitle, { color: palette.text }]}
+                        >
+                          Récapitulatif par mois
+                        </Text>
+                        {monthlyBreakdown.map((m) => (
+                          <View key={m.month} style={styles.rankRow}>
+                            <Text
+                              style={[
+                                styles.articleMeta,
+                                { color: palette.muted },
+                              ]}
+                            >
+                              {m.month} • {m.soldCount} vente(s) • CA{' '}
+                              {formatCurrency(m.salesCa)}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.rankValue,
+                                {
+                                  color:
+                                    m.netProfit >= 0
+                                      ? VINTED_THEME.accent
+                                      : '#dc2626',
+                                },
+                              ]}
+                            >
+                              {formatCurrency(m.netProfit)}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+
+                <View style={isWideScreen ? styles.wideCol : undefined}>
+                  {settings.showCharts ? (
+                    <ChartsSection
+                      monthlySeries={monthlySeries}
+                      categoryProfits={categoryProfits}
+                    />
+                  ) : null}
+
+                  <View
+                    style={[
+                      styles.balanceCard,
+                      {
+                        backgroundColor: palette.card,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.balanceLabel, { color: palette.muted }]}
+                    >
+                      Solde actuel (opérations)
+                    </Text>
+                    <Text
+                      style={[
+                        styles.balanceValue,
+                        {
+                          color:
+                            balance >= 0 ? VINTED_THEME.accent : '#dc2626',
+                        },
+                      ]}
+                    >
+                      {formatCurrency(balance)}
+                    </Text>
+                    {recurringExpense > 0 ? (
+                      <Text
+                        style={[styles.articleMeta, { color: palette.muted }]}
+                      >
+                        Dont charges récurrentes : -
+                        {formatCurrency(recurringExpense)}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.list}>
+                    {transactions.length === 0 ? (
+                      <Text style={[styles.emptyText, { color: palette.muted }]}>
+                        Aucune opération enregistrée.
+                      </Text>
+                    ) : (
+                      transactions.map((item) => (
+                        <View
+                          key={item.id}
+                          style={[
+                            styles.transactionRow,
+                            {
+                              backgroundColor: palette.card,
+                              borderColor: palette.border,
+                            },
+                          ]}
+                        >
+                          <View style={{ flex: 1, paddingRight: 8 }}>
+                            <Text
+                              style={[styles.itemLabel, { color: palette.text }]}
+                            >
+                              {item.label}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.articleMeta,
+                                { color: palette.muted },
+                              ]}
+                            >
+                              {item.opCategory || 'Autre'}
+                              {item.date ? ` • ${item.date}` : ''}
+                              {item.recurring ? ' • Récurrente' : ''}
+                            </Text>
+                          </View>
+                          <View style={styles.transactionRight}>
+                            <Text
+                              style={[
+                                styles.itemAmount,
+                                {
+                                  color:
+                                    item.type === 'income'
+                                      ? VINTED_THEME.accent
+                                      : '#dc2626',
+                                },
+                              ]}
+                            >
+                              {item.type === 'income' ? '+' : '-'}
+                              {formatCurrency(item.amount)}
+                            </Text>
+                            <TouchableOpacity
+                              onPress={() => removeTransaction(item.id)}
+                              style={styles.deleteChip}
+                            >
+                              <Text style={styles.deleteChipText}>×</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ))
+                    )}
+                  </View>
+
+                  <View
+                    style={[
+                      styles.panelCard,
+                      {
+                        backgroundColor: palette.card,
+                        borderColor: palette.border,
+                        marginTop: 12,
+                      },
+                    ]}
+                  >
+                    <TouchableOpacity
+                      onPress={() => setShowSettings((v) => !v)}
+                      style={styles.sectionHeaderRow}
+                    >
+                      <Text
+                        style={[
+                          styles.panelTitle,
+                          { color: palette.text, marginBottom: 0 },
+                        ]}
+                      >
+                        Paramètres Vita Pro
+                      </Text>
+                      <Text style={styles.linkAction}>
+                        {showSettings ? 'Masquer' : 'Afficher'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    {showSettings ? (
+                      <View style={{ marginTop: 10 }}>
+                        <Text
+                          style={[styles.fieldLabel, { color: palette.muted }]}
+                        >
+                          Seuil stock dormant (jours)
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              backgroundColor: palette.subCard,
+                              color: palette.text,
+                              borderColor: palette.border,
+                            },
+                          ]}
+                          keyboardType="number-pad"
+                          value={dormantDaysInput}
+                          onChangeText={setDormantDaysInput}
+                        />
+
+                        <Text
+                          style={[styles.fieldLabel, { color: palette.muted }]}
+                        >
+                          Objectif mensuel de base (€)
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              backgroundColor: palette.subCard,
+                              color: palette.text,
+                              borderColor: palette.border,
+                            },
+                          ]}
+                          keyboardType="decimal-pad"
+                          value={monthlyGoalInput}
+                          onChangeText={setMonthlyGoalInput}
+                        />
+
+                        <Text
+                          style={[styles.fieldLabel, { color: palette.muted }]}
+                        >
+                          Objectif spécifique période active ({period}) (€)
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              backgroundColor: palette.subCard,
+                              color: palette.text,
+                              borderColor: palette.border,
+                            },
+                          ]}
+                          keyboardType="decimal-pad"
+                          value={periodGoalInput}
+                          onChangeText={setPeriodGoalInput}
+                        />
+
+                        <View style={styles.twoColRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.fieldLabel,
+                                { color: palette.muted },
+                              ]}
+                            >
+                              Commission (%)
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  backgroundColor: palette.subCard,
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                },
+                              ]}
+                              keyboardType="decimal-pad"
+                              value={defaultPlatformFeeInput}
+                              onChangeText={setDefaultPlatformFeeInput}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.fieldLabel,
+                                { color: palette.muted },
+                              ]}
+                            >
+                              Port / emballage (€)
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  backgroundColor: palette.subCard,
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                },
+                              ]}
+                              keyboardType="decimal-pad"
+                              value={defaultShippingInput}
+                              onChangeText={setDefaultShippingInput}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.fieldLabel,
+                                { color: palette.muted },
+                              ]}
+                            >
+                              Frais fixe (€)
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  backgroundColor: palette.subCard,
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                },
+                              ]}
+                              keyboardType="decimal-pad"
+                              value={defaultFixedFeeInput}
+                              onChangeText={setDefaultFixedFeeInput}
+                            />
+                          </View>
+                        </View>
+
+                        <Text
+                          style={[styles.fieldLabel, { color: palette.muted }]}
+                        >
+                          Séparateur CSV & affichage
+                        </Text>
+                        <View style={styles.categoryRow}>
+                          <TouchableOpacity
+                            onPress={() =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                csvDelimiter: ';',
+                              }))
+                            }
+                            style={[
+                              styles.miniChip,
+                              settings.csvDelimiter === ';'
+                                ? styles.miniChipActive
+                                : { backgroundColor: palette.chipIdle },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.miniChipText,
+                                settings.csvDelimiter === ';'
+                                  ? styles.miniChipTextActive
+                                  : { color: palette.chipIdleText },
+                              ]}
+                            >
+                              Point-virgule (;)
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                csvDelimiter: ',',
+                              }))
+                            }
+                            style={[
+                              styles.miniChip,
+                              settings.csvDelimiter === ','
+                                ? styles.miniChipActive
+                                : { backgroundColor: palette.chipIdle },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.miniChipText,
+                                settings.csvDelimiter === ','
+                                  ? styles.miniChipTextActive
+                                  : { color: palette.chipIdleText },
+                              ]}
+                            >
+                              Virgule (,)
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                compactView: !prev.compactView,
+                              }))
+                            }
+                            style={[
+                              styles.miniChip,
+                              settings.compactView
+                                ? styles.miniChipActive
+                                : { backgroundColor: palette.chipIdle },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.miniChipText,
+                                settings.compactView
+                                  ? styles.miniChipTextActive
+                                  : { color: palette.chipIdleText },
+                              ]}
+                            >
+                              {settings.compactView
+                                ? 'Vue compacte'
+                                : 'Vue détaillée'}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                showCharts: !prev.showCharts,
+                              }))
+                            }
+                            style={[
+                              styles.miniChip,
+                              settings.showCharts
+                                ? styles.miniChipActive
+                                : { backgroundColor: palette.chipIdle },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.miniChipText,
+                                settings.showCharts
+                                  ? styles.miniChipTextActive
+                                  : { color: palette.chipIdleText },
+                              ]}
+                            >
+                              {settings.showCharts
+                                ? 'Graphiques ON'
+                                : 'Graphiques OFF'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+
+                        {settingsError ? (
+                          <Text style={styles.errorText}>{settingsError}</Text>
+                        ) : null}
+                        {settingsFeedback ? (
+                          <Text style={styles.okText}>{settingsFeedback}</Text>
+                        ) : null}
+
+                        <TouchableOpacity
+                          onPress={saveSettings}
+                          style={styles.secondaryButton}
+                        >
+                          <Text style={styles.secondaryButtonText}>
+                            Enregistrer les réglages
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
               </View>
             </View>
+          ) : null}
 
-            <View style={isWideScreen ? styles.wideCol : undefined}>
-              {settings.showCharts ? (
-                <ChartsSection
-                  monthlySeries={monthlySeries}
-                  categoryProfits={categoryProfits}
+          {/* PAGE 4 : IMPORT / EXPORT */}
+          {activeTab === 'io' ? (
+            <View>
+              <View
+                style={[
+                  styles.panelCard,
+                  { backgroundColor: palette.card, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.panelTitle, { color: palette.text }]}>
+                  Sauvegarde JSON (sans affichage du code brut)
+                </Text>
+                <View style={styles.twoColRow}>
+                  <TouchableOpacity
+                    onPress={handleExportJsonSnapshot}
+                    style={[styles.exportButton, { flex: 1, marginBottom: 10 }]}
+                  >
+                    <Text style={styles.exportButtonText}>Exporter JSON</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={handleImportJsonSnapshot}
+                    style={[styles.addButton, { flex: 1, marginBottom: 10 }]}
+                  >
+                    <Text style={styles.addButtonText}>Importer JSON</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: palette.subCard,
+                      color: palette.text,
+                      borderColor: palette.border,
+                      minHeight: 72,
+                    },
+                  ]}
+                  multiline
+                  placeholder="Collez ici un JSON à importer pour restaurer vos données..."
+                  placeholderTextColor={palette.muted}
+                  value={jsonTransferText}
+                  onChangeText={(val) => {
+                    setJsonTransferText(val);
+                    if (jsonError) setJsonError('');
+                  }}
                 />
-              ) : null}
+                {jsonError ? (
+                  <Text style={styles.errorText}>{jsonError}</Text>
+                ) : null}
+
+                <View style={styles.twoColRow}>
+                  <TouchableOpacity
+                    onPress={clearSoldArticles}
+                    style={[
+                      styles.miniCancelBtn,
+                      { flex: 1, backgroundColor: palette.chipIdle },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.miniCancelBtnText,
+                        { color: palette.chipIdleText },
+                      ]}
+                    >
+                      Vider vendus
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={clearAllTransactions}
+                    style={[
+                      styles.actionPillRed,
+                      { flex: 1, alignItems: 'center' },
+                    ]}
+                  >
+                    <Text style={styles.actionPillRedText}>Vider opérations</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={resetSampleArticles}
+                    style={[
+                      styles.miniCancelBtn,
+                      { flex: 1, backgroundColor: palette.chipIdle },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.miniCancelBtnText,
+                        { color: palette.chipIdleText },
+                      ]}
+                    >
+                      Démo
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
 
               <View
                 style={[
@@ -2452,1559 +4232,16 @@ export default function App() {
                   </Text>
                 </TouchableOpacity>
               </View>
-            </View>
-          </View>
-
-          {exportStatus ? (
-            <Text style={[styles.statusFeedback, { color: palette.muted }]}>
-              {exportStatus}
-            </Text>
-          ) : null}
-
-          <View style={styles.sectionHeaderRow}>
-            <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              Articles ({filteredAndSortedArticles.length}/{articles.length})
-            </Text>
-            <TouchableOpacity
-              onPress={() => {
-                setShowArticleForm((v) => !v);
-                setArticleFormError('');
-              }}
-              style={styles.addArticleBtn}
-            >
-              <Text style={styles.addArticleBtnText}>
-                {showArticleForm ? 'Fermer' : '+ Nouvel article'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {showArticleForm ? (
-            <View
-              style={[
-                styles.panelCard,
-                { backgroundColor: palette.card, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.panelTitle, { color: palette.text }]}>
-                Ajouter un article
-              </Text>
-
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Réf. / SKU
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="VT-010"
-                    placeholderTextColor={palette.muted}
-                    value={artSku}
-                    onChangeText={setArtSku}
-                  />
-                </View>
-                <View style={{ flex: 2 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Titre *
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="Ex. Jean Levi's 501"
-                    placeholderTextColor={palette.muted}
-                    value={artTitle}
-                    onChangeText={setArtTitle}
-                  />
-                </View>
-              </View>
-
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                Catégorie
-              </Text>
-              <View style={styles.categoryRow}>
-                {CATEGORIES.map((cat) => {
-                  const active = artCategory === cat;
-                  return (
-                    <TouchableOpacity
-                      key={cat}
-                      onPress={() => setArtCategory(cat)}
-                      style={[
-                        styles.miniChip,
-                        active
-                          ? styles.miniChipActive
-                          : { backgroundColor: palette.chipIdle },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.miniChipText,
-                          active
-                            ? styles.miniChipTextActive
-                            : { color: palette.chipIdleText },
-                        ]}
-                      >
-                        {cat}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                État
-              </Text>
-              <View style={styles.categoryRow}>
-                {CONDITIONS.map((cond) => {
-                  const active = artCondition === cond;
-                  return (
-                    <TouchableOpacity
-                      key={cond}
-                      onPress={() => setArtCondition(cond)}
-                      style={[
-                        styles.miniChip,
-                        active
-                          ? styles.miniChipActive
-                          : { backgroundColor: palette.chipIdle },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.miniChipText,
-                          active
-                            ? styles.miniChipTextActive
-                            : { color: palette.chipIdleText },
-                        ]}
-                      >
-                        {cond}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Marque
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="Marque"
-                    placeholderTextColor={palette.muted}
-                    value={artBrand}
-                    onChangeText={setArtBrand}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Taille
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="M / 40"
-                    placeholderTextColor={palette.muted}
-                    value={artSize}
-                    onChangeText={setArtSize}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Emplacement
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="Bac A1"
-                    placeholderTextColor={palette.muted}
-                    value={artLocation}
-                    onChangeText={setArtLocation}
-                  />
-                </View>
-              </View>
 
               <View
-                style={[styles.sellBox, { borderTopColor: palette.border }]}
+                style={[
+                  styles.panelCard,
+                  { backgroundColor: palette.card, borderColor: palette.border },
+                ]}
               >
-                <Text style={[styles.sellBoxTitle, { color: palette.text }]}>
-                  Répartition d'achat en lot (optionnel)
+                <Text style={[styles.panelTitle, { color: palette.text }]}>
+                  Journal des actions ({activityLog.length})
                 </Text>
-                <View style={styles.twoColRow}>
-                  <TextInput
-                    style={[
-                      styles.smallInput,
-                      {
-                        flex: 1,
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="Coût lot (€)"
-                    placeholderTextColor={palette.muted}
-                    keyboardType="decimal-pad"
-                    value={lotTotalCostInput}
-                    onChangeText={setLotTotalCostInput}
-                  />
-                  <TextInput
-                    style={[
-                      styles.smallInput,
-                      {
-                        flex: 1,
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="Nb pièces"
-                    placeholderTextColor={palette.muted}
-                    keyboardType="number-pad"
-                    value={lotCountInput}
-                    onChangeText={setLotCountInput}
-                  />
-                  <TouchableOpacity
-                    onPress={applyLotSplit}
-                    style={styles.miniSaveBtn}
-                  >
-                    <Text style={styles.miniSaveBtnText}>Répartir</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Achat (€) *
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="15,00"
-                    placeholderTextColor={palette.muted}
-                    keyboardType="decimal-pad"
-                    value={artPurchasePrice}
-                    onChangeText={setArtPurchasePrice}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Revente estimée (€)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="38,00"
-                    placeholderTextColor={palette.muted}
-                    keyboardType="decimal-pad"
-                    value={artEstimatedPrice}
-                    onChangeText={setArtEstimatedPrice}
-                  />
-                </View>
-              </View>
-
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Offre visée (€)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="35,00"
-                    placeholderTextColor={palette.muted}
-                    keyboardType="decimal-pad"
-                    value={artTargetOffer}
-                    onChangeText={setArtTargetOffer}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Prix plancher (€)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    placeholder="30,00"
-                    placeholderTextColor={palette.muted}
-                    keyboardType="decimal-pad"
-                    value={artMinPrice}
-                    onChangeText={setArtMinPrice}
-                  />
-                </View>
-              </View>
-
-              {liveDraftPreview ? (
-                <Text
-                  style={[
-                    styles.articleMeta,
-                    { color: palette.muted, marginBottom: 8 },
-                  ]}
-                >
-                  Marge estimée :{' '}
-                  <Text
-                    style={{
-                      color: liveDraftPreview.net >= 0 ? '#16a34a' : '#dc2626',
-                      fontWeight: '700',
-                    }}
-                  >
-                    {formatCurrency(liveDraftPreview.net)} (ROI{' '}
-                    {liveDraftPreview.roi.toFixed(1)}%)
-                  </Text>
-                  {simulatedSellingPrice !== null
-                    ? ` • Prix conseillé pour +${targetMarginInput || 0} € : ${formatCurrency(
-                        simulatedSellingPrice
-                      )}`
-                    : ''}
-                </Text>
-              ) : null}
-
-              <View style={styles.twoColRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Marge cible simulateur (€)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.smallInput,
-                      {
-                        backgroundColor: palette.subCard,
-                        color: palette.text,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                    keyboardType="decimal-pad"
-                    value={targetMarginInput}
-                    onChangeText={setTargetMarginInput}
-                  />
-                </View>
-                <View style={{ flex: 2 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                    Date d'achat (AAAA-MM-JJ)
-                  </Text>
-                  <View style={styles.twoColRow}>
-                    <TextInput
-                      style={[
-                        styles.smallInput,
-                        {
-                          flex: 1,
-                          backgroundColor: palette.subCard,
-                          color: palette.text,
-                          borderColor: palette.border,
-                        },
-                      ]}
-                      value={artPurchaseDate}
-                      onChangeText={setArtPurchaseDate}
-                    />
-                    <TouchableOpacity
-                      onPress={() => setArtPurchaseDate(todayStr(0))}
-                      style={styles.dateQuickBtn}
-                    >
-                      <Text style={styles.dateQuickBtnText}>Auj.</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => setArtPurchaseDate(todayStr(-1))}
-                      style={styles.dateQuickBtn}
-                    >
-                      <Text style={styles.dateQuickBtnText}>Hier</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              </View>
-
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.subCard,
-                    color: palette.text,
-                    borderColor: palette.border,
-                  },
-                ]}
-                placeholder="Lien d'annonce (optionnel)"
-                placeholderTextColor={palette.muted}
-                value={artListingUrl}
-                onChangeText={setArtListingUrl}
-              />
-
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.subCard,
-                    color: palette.text,
-                    borderColor: palette.border,
-                  },
-                ]}
-                placeholder="Notes (optionnel)"
-                placeholderTextColor={palette.muted}
-                value={artNotes}
-                onChangeText={setArtNotes}
-              />
-
-              {articleFormError ? (
-                <Text style={styles.errorText}>{articleFormError}</Text>
-              ) : null}
-
-              <TouchableOpacity
-                onPress={handleCreateArticle}
-                style={styles.addButton}
-              >
-                <Text style={styles.addButtonText}>Enregistrer l'article</Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
-
-          <TextInput
-            style={[
-              styles.input,
-              {
-                backgroundColor: palette.card,
-                color: palette.text,
-                borderColor: palette.border,
-              },
-            ]}
-            placeholder="Rechercher titre, SKU, marque, emplacement, catégorie ou note..."
-            placeholderTextColor={palette.muted}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-
-          <View style={styles.sortRow}>
-            {[
-              { key: 'all', label: 'Tous' },
-              { key: 'in_stock', label: 'En stock' },
-              { key: 'dormant', label: 'Dormant' },
-              { key: 'sold', label: 'Vendus' },
-              { key: 'dispute', label: 'Litiges' },
-            ].map((st) => {
-              const active = statusFilter === st.key;
-              return (
-                <TouchableOpacity
-                  key={st.key}
-                  onPress={() => setStatusFilter(st.key)}
-                  style={[
-                    styles.miniChip,
-                    active
-                      ? styles.periodChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      active
-                        ? styles.periodChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {st.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <View style={styles.sortRow}>
-            {['all', ...CATEGORIES].map((cat) => {
-              const active = categoryFilter === cat;
-              return (
-                <TouchableOpacity
-                  key={cat}
-                  onPress={() => setCategoryFilter(cat)}
-                  style={[
-                    styles.miniChip,
-                    active
-                      ? styles.periodChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      active
-                        ? styles.periodChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {cat === 'all' ? 'Toutes cat.' : cat}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <View style={styles.sortRow}>
-            {[
-              { key: 'date_desc', label: 'Date récente' },
-              { key: 'price_desc', label: 'Prix ↓' },
-              { key: 'margin_pct_desc', label: 'Marge % ↓' },
-            ].map((opt) => {
-              const active = sortBy === opt.key;
-              return (
-                <TouchableOpacity
-                  key={opt.key}
-                  onPress={() => setSortBy(opt.key)}
-                  style={[
-                    styles.sortChip,
-                    active
-                      ? styles.sortChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.sortChipText,
-                      active
-                        ? styles.sortChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {selectedIds.length > 0 ? (
-            <View
-              style={[
-                styles.panelCard,
-                { backgroundColor: palette.card, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.panelTitle, { color: palette.text }]}>
-                Sélection : {selectedIds.length} article(s)
-              </Text>
-              <View style={styles.twoColRow}>
-                <TextInput
-                  style={[
-                    styles.smallInput,
-                    {
-                      flex: 1,
-                      backgroundColor: palette.subCard,
-                      color: palette.text,
-                      borderColor: palette.border,
-                    },
-                  ]}
-                  placeholder="Nouvel emplacement"
-                  placeholderTextColor={palette.muted}
-                  value={bulkLocationInput}
-                  onChangeText={setBulkLocationInput}
-                />
-                <TouchableOpacity
-                  onPress={applyBulkLocation}
-                  style={styles.miniSaveBtn}
-                >
-                  <Text style={styles.miniSaveBtnText}>Placer</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.categoryRow}>
-                {CATEGORIES.map((cat) => (
-                  <TouchableOpacity
-                    key={cat}
-                    onPress={() => setBulkCategoryInput(cat)}
-                    style={[
-                      styles.miniChip,
-                      bulkCategoryInput === cat
-                        ? styles.miniChipActive
-                        : { backgroundColor: palette.chipIdle },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.miniChipText,
-                        bulkCategoryInput === cat
-                          ? styles.miniChipTextActive
-                          : { color: palette.chipIdleText },
-                      ]}
-                    >
-                      {cat}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-                <TouchableOpacity
-                  onPress={applyBulkCategory}
-                  style={styles.miniSaveBtn}
-                >
-                  <Text style={styles.miniSaveBtnText}>Appliquer cat.</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          ) : null}
-
-          <View style={{ marginBottom: 16 }}>
-            {filteredAndSortedArticles.length === 0 ? (
-              <Text style={[styles.emptyText, { color: palette.muted }]}>
-                Aucun article trouvé.
-              </Text>
-            ) : (
-              filteredAndSortedArticles.map((art) => {
-                const status = getEffectiveStatus(art, settings);
-                const netMargin = getArticleNetMarginAmount(art, settings);
-                const roi = getArticleRoiPercent(art, settings);
-                const days = getDaysInStock(art.purchaseDate, art.soldDate);
-                const isNearDormant =
-                  status === 'in_stock' &&
-                  typeof days === 'number' &&
-                  days >= settings.dormantDaysThreshold * 0.75;
-                const displayPrice =
-                  art.soldPrice ?? art.estimatedResalePrice ?? art.purchasePrice;
-                const isSellingThis = sellingArticleId === art.id;
-                const isEditingThis = editingArticleId === art.id;
-                const isConfirmingDel = confirmDeleteId === art.id;
-                const isChecked = selectedIds.includes(art.id);
-
-                return (
-                  <View
-                    key={art.id}
-                    style={[
-                      styles.articleCard,
-                      {
-                        backgroundColor: palette.card,
-                        borderColor: isChecked ? '#0284c7' : palette.border,
-                        padding: settings.compactView ? 10 : 14,
-                      },
-                    ]}
-                  >
-                    <View style={styles.itemRowInner}>
-                      <TouchableOpacity
-                        onPress={() => toggleSelectArticle(art.id)}
-                        style={[
-                          styles.checkBox,
-                          isChecked && styles.checkBoxActive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.checkBoxText,
-                            { color: isChecked ? '#ffffff' : palette.muted },
-                          ]}
-                        >
-                          {isChecked ? '✓' : ''}
-                        </Text>
-                      </TouchableOpacity>
-
-                      <View style={{ flex: 1, paddingRight: 8 }}>
-                        <Text
-                          style={[styles.itemLabel, { color: palette.text }]}
-                        >
-                          {art.sku ? `[${art.sku}] ` : ''}
-                          {art.title}
-                        </Text>
-                        <Text
-                          style={[styles.articleMeta, { color: palette.muted }]}
-                        >
-                          {art.category} • {art.purchaseDate} • {status}
-                          {days !== null ? ` • ${days} j` : ''}
-                          {art.location ? ` • ${art.location}` : ''}
-                        </Text>
-
-                        {!settings.compactView ? (
-                          <>
-                            {art.brand || art.size || art.condition ? (
-                              <Text
-                                style={[
-                                  styles.articleMeta,
-                                  { color: palette.muted },
-                                ]}
-                              >
-                                {[art.brand, art.size, art.condition]
-                                  .filter(Boolean)
-                                  .join(' • ')}
-                              </Text>
-                            ) : null}
-
-                            {isNearDormant ? (
-                              <Text style={styles.warnBadge}>
-                                Approche du seuil dormant ({settings.dormantDaysThreshold} j)
-                              </Text>
-                            ) : null}
-
-                            {art.disputeStatus === 'return_or_dispute' ? (
-                              <Text style={styles.errorText}>
-                                Retour / Litige signalé
-                              </Text>
-                            ) : null}
-
-                            {art.notes ? (
-                              <Text
-                                style={[
-                                  styles.articleNote,
-                                  { color: palette.muted },
-                                ]}
-                              >
-                                {art.notes}
-                              </Text>
-                            ) : null}
-                          </>
-                        ) : null}
-                      </View>
-
-                      <View style={{ alignItems: 'flex-end' }}>
-                        <Text
-                          style={[styles.itemAmount, { color: palette.text }]}
-                        >
-                          {formatCurrency(displayPrice)}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.marginText,
-                            { color: netMargin >= 0 ? '#16a34a' : '#dc2626' },
-                          ]}
-                        >
-                          Marge : {formatCurrency(netMargin)}
-                        </Text>
-                        {roi !== null ? (
-                          <Text
-                            style={[
-                              styles.articleMeta,
-                              { color: palette.muted },
-                            ]}
-                          >
-                            ROI : {roi.toFixed(0)}%
-                          </Text>
-                        ) : null}
-                      </View>
-                    </View>
-
-                    <View style={styles.articleActionsRow}>
-                      {status !== 'sold' ? (
-                        <TouchableOpacity
-                          onPress={() => openSellEditor(art)}
-                          style={styles.actionPillGreen}
-                        >
-                          <Text style={styles.actionPillGreenText}>
-                            Marquer vendu
-                          </Text>
-                        </TouchableOpacity>
-                      ) : (
-                        <>
-                          <TouchableOpacity
-                            onPress={() => reopenArticleStock(art.id)}
-                            style={styles.actionPillNeutral}
-                          >
-                            <Text style={styles.actionPillNeutralText}>
-                              Remettre en stock
-                            </Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={() => togglePaymentStatus(art.id)}
-                            style={styles.actionPillNeutral}
-                          >
-                            <Text style={styles.actionPillNeutralText}>
-                              {art.paymentStatus === 'pending'
-                                ? 'Marquer encaissé'
-                                : 'Paiement attente'}
-                            </Text>
-                          </TouchableOpacity>
-                        </>
-                      )}
-
-                      <TouchableOpacity
-                        onPress={() => openEditArticle(art)}
-                        style={styles.actionPillNeutral}
-                      >
-                        <Text style={styles.actionPillNeutralText}>
-                          Modifier
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => duplicateArticle(art)}
-                        style={styles.actionPillNeutral}
-                      >
-                        <Text style={styles.actionPillNeutralText}>
-                          Dupliquer
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => toggleDisputeStatus(art.id)}
-                        style={styles.actionPillNeutral}
-                      >
-                        <Text style={styles.actionPillNeutralText}>
-                          {art.disputeStatus === 'return_or_dispute'
-                            ? 'Lever litige'
-                            : 'Litige/Retour'}
-                        </Text>
-                      </TouchableOpacity>
-
-                      {!isConfirmingDel ? (
-                        <TouchableOpacity
-                          onPress={() => setConfirmDeleteId(art.id)}
-                          style={styles.actionPillRed}
-                        >
-                          <Text style={styles.actionPillRedText}>Supprimer</Text>
-                        </TouchableOpacity>
-                      ) : (
-                        <TouchableOpacity
-                          onPress={() => deleteArticle(art.id)}
-                          style={styles.actionPillDangerSolid}
-                        >
-                          <Text style={styles.actionPillDangerSolidText}>
-                            Confirmer suppr.
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-
-                    {isEditingThis ? (
-                      <View
-                        style={[
-                          styles.sellBox,
-                          { borderTopColor: palette.border },
-                        ]}
-                      >
-                        <Text
-                          style={[styles.sellBoxTitle, { color: palette.text }]}
-                        >
-                          Modifier l'article
-                        </Text>
-                        <View style={styles.twoColRow}>
-                          <TextInput
-                            style={[
-                              styles.smallInput,
-                              {
-                                flex: 1,
-                                backgroundColor: palette.subCard,
-                                color: palette.text,
-                                borderColor: palette.border,
-                              },
-                            ]}
-                            placeholder="SKU"
-                            value={editSku}
-                            onChangeText={setEditSku}
-                          />
-                          <TextInput
-                            style={[
-                              styles.smallInput,
-                              {
-                                flex: 2,
-                                backgroundColor: palette.subCard,
-                                color: palette.text,
-                                borderColor: palette.border,
-                              },
-                            ]}
-                            placeholder="Titre"
-                            value={editTitle}
-                            onChangeText={setEditTitle}
-                          />
-                        </View>
-
-                        <View style={styles.categoryRow}>
-                          {CATEGORIES.map((cat) => (
-                            <TouchableOpacity
-                              key={cat}
-                              onPress={() => setEditCategory(cat)}
-                              style={[
-                                styles.miniChip,
-                                editCategory === cat
-                                  ? styles.miniChipActive
-                                  : { backgroundColor: palette.chipIdle },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.miniChipText,
-                                  editCategory === cat
-                                    ? styles.miniChipTextActive
-                                    : { color: palette.chipIdleText },
-                                ]}
-                              >
-                                {cat}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-
-                        <View style={styles.twoColRow}>
-                          <TextInput
-                            style={[
-                              styles.smallInput,
-                              {
-                                flex: 1,
-                                backgroundColor: palette.subCard,
-                                color: palette.text,
-                                borderColor: palette.border,
-                              },
-                            ]}
-                            placeholder="Marque"
-                            value={editBrand}
-                            onChangeText={setEditBrand}
-                          />
-                          <TextInput
-                            style={[
-                              styles.smallInput,
-                              {
-                                flex: 1,
-                                backgroundColor: palette.subCard,
-                                color: palette.text,
-                                borderColor: palette.border,
-                              },
-                            ]}
-                            placeholder="Taille"
-                            value={editSize}
-                            onChangeText={setEditSize}
-                          />
-                          <TextInput
-                            style={[
-                              styles.smallInput,
-                              {
-                                flex: 1,
-                                backgroundColor: palette.subCard,
-                                color: palette.text,
-                                borderColor: palette.border,
-                              },
-                            ]}
-                            placeholder="Emplacement"
-                            value={editLocation}
-                            onChangeText={setEditLocation}
-                          />
-                        </View>
-
-                        <View style={styles.twoColRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Achat (€)
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              keyboardType="decimal-pad"
-                              value={editPurchasePrice}
-                              onChangeText={setEditPurchasePrice}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Revente est. (€)
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              keyboardType="decimal-pad"
-                              value={editEstimatedPrice}
-                              onChangeText={setEditEstimatedPrice}
-                            />
-                          </View>
-                        </View>
-
-                        <View style={styles.twoColRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Prix vente (€)
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              keyboardType="decimal-pad"
-                              value={editSoldPrice}
-                              onChangeText={setEditSoldPrice}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Date vente
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              placeholder="AAAA-MM-JJ"
-                              value={editSoldDate}
-                              onChangeText={setEditSoldDate}
-                            />
-                          </View>
-                        </View>
-
-                        <Text
-                          style={[styles.fieldLabel, { color: palette.muted }]}
-                        >
-                          Date d'achat
-                        </Text>
-                        <TextInput
-                          style={[
-                            styles.smallInput,
-                            {
-                              backgroundColor: palette.subCard,
-                              color: palette.text,
-                              borderColor: palette.border,
-                            },
-                          ]}
-                          value={editPurchaseDate}
-                          onChangeText={setEditPurchaseDate}
-                        />
-
-                        <Text
-                          style={[styles.fieldLabel, { color: palette.muted }]}
-                        >
-                          Notes
-                        </Text>
-                        <TextInput
-                          style={[
-                            styles.smallInput,
-                            {
-                              backgroundColor: palette.subCard,
-                              color: palette.text,
-                              borderColor: palette.border,
-                            },
-                          ]}
-                          value={editNotes}
-                          onChangeText={setEditNotes}
-                        />
-
-                        {editError ? (
-                          <Text style={styles.errorText}>{editError}</Text>
-                        ) : null}
-
-                        <View style={styles.twoColRow}>
-                          <TouchableOpacity
-                            onPress={() => confirmEditArticle(art.id)}
-                            style={[styles.miniSaveBtn, { flex: 1 }]}
-                          >
-                            <Text style={styles.miniSaveBtnText}>Enregistrer</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={() => setEditingArticleId(null)}
-                            style={[styles.miniCancelBtn, { flex: 1 }]}
-                          >
-                            <Text style={styles.miniCancelBtnText}>Annuler</Text>
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                    ) : null}
-
-                    {isSellingThis ? (
-                      <View
-                        style={[
-                          styles.sellBox,
-                          { borderTopColor: palette.border },
-                        ]}
-                      >
-                        <Text
-                          style={[styles.sellBoxTitle, { color: palette.text }]}
-                        >
-                          Valider la vente
-                        </Text>
-                        <View style={styles.twoColRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Prix vente (€)
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              keyboardType="decimal-pad"
-                              value={soldPriceInput}
-                              onChangeText={setSoldPriceInput}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Frais vente (€)
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              keyboardType="decimal-pad"
-                              value={platformFeeInput}
-                              onChangeText={setPlatformFeeInput}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Frais port (€)
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              keyboardType="decimal-pad"
-                              value={shippingFeeInput}
-                              onChangeText={setShippingFeeInput}
-                            />
-                          </View>
-                        </View>
-
-                        <View style={styles.twoColRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Date vente
-                            </Text>
-                            <TextInput
-                              style={[
-                                styles.smallInput,
-                                {
-                                  backgroundColor: palette.subCard,
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                },
-                              ]}
-                              value={soldDateInput}
-                              onChangeText={setSoldDateInput}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={[
-                                styles.fieldLabel,
-                                { color: palette.muted },
-                              ]}
-                            >
-                              Paiement
-                            </Text>
-                            <View style={styles.twoColRow}>
-                              <TouchableOpacity
-                                onPress={() => setSalePaymentStatus('paid')}
-                                style={[
-                                  styles.miniChip,
-                                  salePaymentStatus === 'paid'
-                                    ? styles.miniChipActive
-                                    : { backgroundColor: palette.chipIdle },
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.miniChipText,
-                                    salePaymentStatus === 'paid'
-                                      ? styles.miniChipTextActive
-                                      : { color: palette.chipIdleText },
-                                  ]}
-                                >
-                                  Encaissé
-                                </Text>
-                              </TouchableOpacity>
-                              <TouchableOpacity
-                                onPress={() => setSalePaymentStatus('pending')}
-                                style={[
-                                  styles.miniChip,
-                                  salePaymentStatus === 'pending'
-                                    ? styles.miniChipActive
-                                    : { backgroundColor: palette.chipIdle },
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.miniChipText,
-                                    salePaymentStatus === 'pending'
-                                      ? styles.miniChipTextActive
-                                      : { color: palette.chipIdleText },
-                                  ]}
-                                >
-                                  Attente
-                                </Text>
-                              </TouchableOpacity>
-                            </View>
-                          </View>
-                        </View>
-
-                        {saleError ? (
-                          <Text style={styles.errorText}>{saleError}</Text>
-                        ) : null}
-                        <View style={styles.twoColRow}>
-                          <TouchableOpacity
-                            onPress={() => confirmArticleSale(art.id)}
-                            style={[styles.miniSaveBtn, { flex: 1 }]}
-                          >
-                            <Text style={styles.miniSaveBtnText}>Confirmer</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={() => setSellingArticleId(null)}
-                            style={[styles.miniCancelBtn, { flex: 1 }]}
-                          >
-                            <Text style={styles.miniCancelBtnText}>Annuler</Text>
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                    ) : null}
-                  </View>
-                );
-              })
-            )}
-          </View>
-
-          <View
-            style={[
-              styles.balanceCard,
-              { backgroundColor: palette.card, borderColor: palette.border },
-            ]}
-          >
-            <Text style={[styles.balanceLabel, { color: palette.muted }]}>
-              Solde actuel (opérations)
-            </Text>
-            <Text
-              style={[
-                styles.balanceValue,
-                { color: balance >= 0 ? '#16a34a' : '#dc2626' },
-              ]}
-            >
-              {formatCurrency(balance)}
-            </Text>
-            {recurringExpense > 0 ? (
-              <Text style={[styles.articleMeta, { color: palette.muted }]}>
-                Dont charges récurrentes : -{formatCurrency(recurringExpense)}
-              </Text>
-            ) : null}
-          </View>
-
-          <View style={styles.typeRow}>
-            <TouchableOpacity
-              style={[
-                styles.typeButton,
-                { backgroundColor: palette.chipIdle },
-                type === 'expense' && styles.typeButtonActiveExpense,
-              ]}
-              onPress={() => {
-                setType('expense');
-                setFormError('');
-              }}
-            >
-              <Text style={[styles.typeText, { color: palette.text }]}>
-                Dépense (-)
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.typeButton,
-                { backgroundColor: palette.chipIdle },
-                type === 'income' && styles.typeButtonActiveIncome,
-              ]}
-              onPress={() => {
-                setType('income');
-                setFormError('');
-              }}
-            >
-              <Text style={[styles.typeText, { color: palette.text }]}>
-                Recette (+)
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.categoryRow}>
-            {OP_CATEGORIES.map((cat) => {
-              const active = opCategory === cat;
-              return (
-                <TouchableOpacity
-                  key={cat}
-                  onPress={() => setOpCategory(cat)}
-                  style={[
-                    styles.miniChip,
-                    active
-                      ? styles.miniChipActive
-                      : { backgroundColor: palette.chipIdle },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.miniChipText,
-                      active
-                        ? styles.miniChipTextActive
-                        : { color: palette.chipIdleText },
-                    ]}
-                  >
-                    {cat}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-            <TouchableOpacity
-              onPress={() => setOpRecurring((v) => !v)}
-              style={[
-                styles.miniChip,
-                opRecurring
-                  ? styles.periodChipActive
-                  : { backgroundColor: palette.chipIdle },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.miniChipText,
-                  opRecurring
-                    ? styles.periodChipTextActive
-                    : { color: palette.chipIdleText },
-                ]}
-              >
-                {opRecurring ? 'Récurrente ON' : 'Récurrente'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <TextInput
-            style={[
-              styles.input,
-              {
-                backgroundColor: palette.card,
-                color: palette.text,
-                borderColor: palette.border,
-              },
-            ]}
-            placeholder="Libellé (ex. Papier bulle, Abonnement)"
-            placeholderTextColor={palette.muted}
-            value={label}
-            onChangeText={(text) => {
-              setLabel(text);
-              if (formError) setFormError('');
-            }}
-          />
-
-          <View style={styles.twoColRow}>
-            <TextInput
-              style={[
-                styles.input,
-                {
-                  flex: 1,
-                  backgroundColor: palette.card,
-                  color: palette.text,
-                  borderColor: palette.border,
-                },
-              ]}
-              placeholder="Montant (ex. 25,50)"
-              placeholderTextColor={palette.muted}
-              keyboardType="decimal-pad"
-              value={amount}
-              onChangeText={(text) => {
-                setAmount(text);
-                if (formError) setFormError('');
-              }}
-            />
-            <TextInput
-              style={[
-                styles.input,
-                {
-                  flex: 1,
-                  backgroundColor: palette.card,
-                  color: palette.text,
-                  borderColor: palette.border,
-                },
-              ]}
-              placeholder="AAAA-MM-JJ"
-              placeholderTextColor={palette.muted}
-              value={opDate}
-              onChangeText={setOpDate}
-            />
-          </View>
-
-          {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
-
-          <TouchableOpacity style={styles.addButton} onPress={addTransaction}>
-            <Text style={styles.addButtonText}>Ajouter l'opération</Text>
-          </TouchableOpacity>
-
-          <View style={styles.list}>
-            {transactions.length === 0 ? (
-              <Text style={[styles.emptyText, { color: palette.muted }]}>
-                Aucune opération enregistrée.
-              </Text>
-            ) : (
-              transactions.map((item) => (
-                <View
-                  key={item.id}
-                  style={[
-                    styles.transactionRow,
-                    {
-                      backgroundColor: palette.card,
-                      borderColor: palette.border,
-                    },
-                  ]}
-                >
-                  <View style={{ flex: 1, paddingRight: 8 }}>
-                    <Text style={[styles.itemLabel, { color: palette.text }]}>
-                      {item.label}
-                    </Text>
-                    <Text style={[styles.articleMeta, { color: palette.muted }]}>
-                      {item.opCategory || 'Autre'}
-                      {item.date ? ` • ${item.date}` : ''}
-                      {item.recurring ? ' • Récurrente' : ''}
-                    </Text>
-                  </View>
-                  <View style={styles.transactionRight}>
-                    <Text
-                      style={[
-                        styles.itemAmount,
-                        { color: item.type === 'income' ? '#16a34a' : '#dc2626' },
-                      ]}
-                    >
-                      {item.type === 'income' ? '+' : '-'}
-                      {formatCurrency(item.amount)}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => removeTransaction(item.id)}
-                      style={styles.deleteChip}
-                    >
-                      <Text style={styles.deleteChipText}>×</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))
-            )}
-          </View>
-
-          <View
-            style={[
-              styles.panelCard,
-              {
-                backgroundColor: palette.card,
-                borderColor: palette.border,
-                marginTop: 14,
-              },
-            ]}
-          >
-            <TouchableOpacity
-              onPress={() => setShowHistoryPanel((v) => !v)}
-              style={styles.sectionHeaderRow}
-            >
-              <Text
-                style={[
-                  styles.panelTitle,
-                  { color: palette.text, marginBottom: 0 },
-                ]}
-              >
-                Journal des actions ({activityLog.length})
-              </Text>
-              <Text style={styles.linkAction}>
-                {showHistoryPanel ? 'Masquer' : 'Afficher'}
-              </Text>
-            </TouchableOpacity>
-
-            {showHistoryPanel ? (
-              <View style={{ marginTop: 10 }}>
                 {activityLog.length === 0 ? (
                   <Text style={[styles.articleMeta, { color: palette.muted }]}>
                     Aucune action récente enregistrée.
@@ -4020,9 +4257,47 @@ export default function App() {
                   ))
                 )}
               </View>
-            ) : null}
-          </View>
+            </View>
+          ) : null}
         </ScrollView>
+
+        {/* Barre d'onglets inférieure : Stock | Ajouter | Compta | Import / Export */}
+        <View
+          style={[
+            styles.bottomTabBar,
+            { backgroundColor: palette.card, borderTopColor: palette.border },
+          ]}
+        >
+          {[
+            { key: 'stock', label: 'Stock' },
+            { key: 'add', label: 'Ajouter' },
+            { key: 'compta', label: 'Compta' },
+            { key: 'io', label: 'Import / Export' },
+          ].map((tab) => {
+            const isActive = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                onPress={() => setActiveTab(tab.key)}
+                style={[
+                  styles.bottomTabItem,
+                  isActive && { backgroundColor: VINTED_THEME.accentSoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.bottomTabLabel,
+                    { color: palette.muted },
+                    isActive && styles.bottomTabLabelActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -4031,11 +4306,119 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: VINTED_THEME.bg,
+  },
+  topHeader: {
+    paddingTop: Platform.OS === 'android' ? 36 : 12,
+    paddingBottom: 12,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    gap: 8,
+  },
+  title: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: VINTED_THEME.textPrimary,
+  },
+  storageHint: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  versionBadge: {
+    paddingVertical: 5,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+  },
+  versionText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  ghostButton: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  ghostButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   scrollContent: {
-    padding: 20,
-    paddingBottom: 160,
+    padding: 16,
+    paddingBottom: 140,
+    flexGrow: 1,
+  },
+  emptyStateScreen: {
+    flex: 1,
+    minHeight: 380,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  emptyStateTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  emptyStateSubtitle: {
+    fontSize: 14,
+    textAlign: 'center',
+    marginBottom: 24,
+    lineHeight: 20,
+  },
+  emptyPrimaryButton: {
+    backgroundColor: VINTED_THEME.accent,
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+  },
+  emptyPrimaryButtonText: {
+    color: VINTED_THEME.accentText,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bottomTabBar: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    paddingTop: 8,
+    paddingBottom: Platform.OS === 'android' ? 18 : 12,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  bottomTabItem: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bottomTabLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  bottomTabLabelActive: {
+    color: VINTED_THEME.accent,
+    fontWeight: '700',
+  },
+  statusBanner: {
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  statusFeedback: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   wideGrid: {
     flexDirection: 'row',
@@ -4044,39 +4427,6 @@ const styles = StyleSheet.create({
   },
   wideCol: {
     flex: 1,
-  },
-  topHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 14,
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  storageHint: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: '#0f172a',
-  },
-  ghostButton: {
-    paddingVertical: 7,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    backgroundColor: '#e2e8f0',
-  },
-  ghostButtonText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#334155',
   },
   undoBanner: {
     flexDirection: 'row',
@@ -4108,23 +4458,23 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   panelCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: VINTED_THEME.surface,
     padding: 14,
     borderRadius: 12,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
+    borderColor: VINTED_THEME.border,
   },
   panelTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
     marginBottom: 10,
   },
   linkAction: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#0284c7',
+    color: VINTED_THEME.accent,
   },
   fieldLabel: {
     fontSize: 12,
@@ -4149,7 +4499,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   miniChipActive: {
-    backgroundColor: '#0f172a',
+    backgroundColor: VINTED_THEME.textPrimary,
   },
   miniChipText: {
     fontSize: 12,
@@ -4170,21 +4520,21 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   periodChipActive: {
-    backgroundColor: '#0F766E',
+    backgroundColor: VINTED_THEME.accent,
   },
   periodChipText: {
     fontWeight: '600',
   },
   periodChipTextActive: {
-    color: '#FFFFFF',
+    color: '#ffffff',
   },
   summaryCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: VINTED_THEME.surface,
     padding: 16,
     borderRadius: 12,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: VINTED_THEME.border,
   },
   summaryHeader: {
     flexDirection: 'row',
@@ -4195,13 +4545,13 @@ const styles = StyleSheet.create({
   summaryTitle: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   summaryBadge: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#0F766E',
-    backgroundColor: '#f0fdfa',
+    color: VINTED_THEME.accent,
+    backgroundColor: VINTED_THEME.accentSoft,
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 999,
@@ -4215,22 +4565,22 @@ const styles = StyleSheet.create({
   },
   summaryLabel: {
     fontSize: 12,
-    color: '#64748b',
+    color: VINTED_THEME.textSecondary,
     marginBottom: 4,
   },
   summaryMainValue: {
     fontSize: 20,
     fontWeight: '700',
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   summarySubValue: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   summaryDivider: {
     height: 1,
-    backgroundColor: '#e2e8f0',
+    backgroundColor: VINTED_THEME.border,
     marginVertical: 12,
   },
   goalSection: {
@@ -4244,18 +4594,18 @@ const styles = StyleSheet.create({
   goalPercent: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#0F766E',
+    color: VINTED_THEME.accent,
   },
   progressTrack: {
     height: 8,
-    backgroundColor: '#e2e8f0',
+    backgroundColor: VINTED_THEME.border,
     borderRadius: 999,
     overflow: 'hidden',
     marginTop: 6,
   },
   progressFill: {
     height: '100%',
-    backgroundColor: '#0F766E',
+    backgroundColor: VINTED_THEME.accent,
     borderRadius: 999,
   },
   kpiGrid: {
@@ -4282,7 +4632,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: '#e2e8f0',
+    borderTopColor: VINTED_THEME.border,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -4315,18 +4665,13 @@ const styles = StyleSheet.create({
   exportButton: {
     padding: 13,
     borderRadius: 8,
-    backgroundColor: '#0F766E',
+    backgroundColor: VINTED_THEME.accent,
     marginBottom: 4,
   },
   exportButtonText: {
-    color: '#FFFFFF',
+    color: '#ffffff',
     textAlign: 'center',
     fontWeight: '700',
-  },
-  statusFeedback: {
-    fontSize: 12,
-    color: '#475569',
-    marginBottom: 14,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -4339,10 +4684,10 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontWeight: '700',
     fontSize: 16,
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   addArticleBtn: {
-    backgroundColor: '#0284c7',
+    backgroundColor: VINTED_THEME.accent,
     paddingVertical: 7,
     paddingHorizontal: 10,
     borderRadius: 8,
@@ -4364,7 +4709,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   sortChipActive: {
-    backgroundColor: '#0284c7',
+    backgroundColor: VINTED_THEME.accent,
   },
   sortChipText: {
     fontWeight: '600',
@@ -4373,12 +4718,12 @@ const styles = StyleSheet.create({
     color: '#ffffff',
   },
   articleCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: VINTED_THEME.surface,
     padding: 14,
     borderRadius: 10,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: VINTED_THEME.border,
   },
   itemRowInner: {
     flexDirection: 'row',
@@ -4397,8 +4742,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   checkBoxActive: {
-    backgroundColor: '#0284c7',
-    borderColor: '#0284c7',
+    backgroundColor: VINTED_THEME.accent,
+    borderColor: VINTED_THEME.accent,
   },
   checkBoxText: {
     fontSize: 13,
@@ -4406,7 +4751,7 @@ const styles = StyleSheet.create({
   },
   articleMeta: {
     fontSize: 12,
-    color: '#64748b',
+    color: VINTED_THEME.textSecondary,
     marginTop: 2,
   },
   articleNote: {
@@ -4438,18 +4783,18 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   actionPillGreen: {
-    backgroundColor: '#dcfce7',
+    backgroundColor: VINTED_THEME.accentSoft,
     paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: 999,
   },
   actionPillGreenText: {
-    color: '#15803d',
+    color: VINTED_THEME.accent,
     fontSize: 12,
     fontWeight: '700',
   },
   actionPillNeutral: {
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#eef0f2',
     paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: 999,
@@ -4485,26 +4830,26 @@ const styles = StyleSheet.create({
     marginTop: 10,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: '#e2e8f0',
+    borderTopColor: VINTED_THEME.border,
   },
   sellBoxTitle: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
     marginBottom: 8,
   },
   smallInput: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: VINTED_THEME.subSurface,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
+    borderColor: VINTED_THEME.border,
     borderRadius: 8,
     padding: 8,
     marginBottom: 8,
     fontSize: 14,
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   dateQuickBtn: {
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#eef0f2',
     paddingVertical: 8,
     paddingHorizontal: 10,
     borderRadius: 8,
@@ -4516,7 +4861,7 @@ const styles = StyleSheet.create({
     color: '#334155',
   },
   miniSaveBtn: {
-    backgroundColor: '#16a34a',
+    backgroundColor: VINTED_THEME.accent,
     paddingVertical: 9,
     paddingHorizontal: 12,
     borderRadius: 8,
@@ -4529,7 +4874,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   miniCancelBtn: {
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#eef0f2',
     paddingVertical: 9,
     paddingHorizontal: 12,
     borderRadius: 8,
@@ -4542,7 +4887,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   secondaryButton: {
-    backgroundColor: '#0f766e',
+    backgroundColor: VINTED_THEME.accent,
     padding: 12,
     borderRadius: 8,
     alignItems: 'center',
@@ -4553,16 +4898,16 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   balanceCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: VINTED_THEME.surface,
     padding: 18,
     borderRadius: 12,
     marginBottom: 16,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: VINTED_THEME.border,
   },
   balanceLabel: {
     fontSize: 14,
-    color: '#64748b',
+    color: VINTED_THEME.textSecondary,
     marginBottom: 4,
   },
   balanceValue: {
@@ -4578,7 +4923,7 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 13,
     borderRadius: 8,
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#eef0f2',
     alignItems: 'center',
   },
   typeButtonActiveExpense: {
@@ -4589,21 +4934,21 @@ const styles = StyleSheet.create({
   },
   typeText: {
     fontWeight: '600',
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   input: {
-    backgroundColor: '#ffffff',
+    backgroundColor: VINTED_THEME.surface,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
+    borderColor: VINTED_THEME.border,
     borderRadius: 8,
     padding: 12,
     marginBottom: 12,
     fontSize: 15,
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
   },
   okText: {
     fontSize: 12,
-    color: '#16a34a',
+    color: VINTED_THEME.accent,
     fontWeight: '700',
     marginBottom: 8,
   },
@@ -4614,7 +4959,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   addButton: {
-    backgroundColor: '#0284c7',
+    backgroundColor: VINTED_THEME.accent,
     padding: 14,
     borderRadius: 8,
     alignItems: 'center',
@@ -4630,19 +4975,19 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     textAlign: 'center',
-    color: '#64748b',
+    color: VINTED_THEME.textSecondary,
     marginTop: 20,
   },
   transactionRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: '#ffffff',
+    backgroundColor: VINTED_THEME.surface,
     padding: 14,
     borderRadius: 8,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: VINTED_THEME.border,
   },
   transactionRight: {
     flexDirection: 'row',
@@ -4665,7 +5010,7 @@ const styles = StyleSheet.create({
   },
   itemLabel: {
     fontSize: 16,
-    color: '#0f172a',
+    color: VINTED_THEME.textPrimary,
     fontWeight: '600',
   },
   itemAmount: {
